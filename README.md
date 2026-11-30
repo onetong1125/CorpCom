@@ -92,4 +92,3 @@ uv run corpcom 600519 000858 2025-01-01 2025-03-31
 | [后端 API](docs/backend-api.md) | HTTP 接口、SSE 事件、历史读取与错误响应 |
 | [Workspace 存储与执行](docs/workspace-local.md) | 文件布局、跨会话记忆、容器生命周期和产物登记 |
 | [数据来源](docs/financial-data-sources.md) · [复跑验证](docs/financial-data-validation.md) | 报表字段、年报对账与样本验证命令 |
-| [开发路线](docs/roadmap.md) | 当前进度、单 Agent 验收与后续计划 |
