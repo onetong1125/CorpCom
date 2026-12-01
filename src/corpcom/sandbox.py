@@ -14,11 +14,16 @@ _workspace_locks_guard = Lock()
 IMAGE = "corpcom-sandbox:local"
 
 
+def sandbox_user() -> str:
+    return f"{os.getuid()}:{os.getgid()}"
+
+
 def run_python(
     code: str,
     *,
     runs_root: Path | None = None,
-    task_dir: Path | None = None) -> dict:
+    task_dir: Path | None = None,
+    mcp_directory: Path | None = None) -> dict:
     base_dir = Path.cwd() / "runs" if runs_root is None else runs_root
     run_dir = base_dir.resolve() / uuid.uuid4().hex
     run_dir.mkdir(parents=True)
@@ -40,13 +45,17 @@ def run_python(
         "--security-opt", "no-new-privileges",
         "--read-only",
         "--tmpfs", "/tmp:rw,nosuid,size=64m",
-        "--user", f"{os.getuid()}:{os.getgid()}",
+        "--user", sandbox_user(),
         "--mount", f"type=bind,src={run_dir},dst=/execution",
         "--mount", f"type=bind,src={work_dir},dst=/workspace",
         "--workdir", "/workspace",
-        IMAGE,
-        "python", "/execution/analysis.py",
     ]
+    if mcp_directory is not None:
+        command.extend([
+            "--mount", f"type=bind,src={mcp_directory.resolve()},dst=/opt/corpcom-mcp,readonly",
+            "--env", "PYTHONPATH=/opt/corpcom:/opt/corpcom-mcp",
+        ])
+    command.extend([IMAGE, "python", "/execution/analysis.py"])
     try:
         completed = subprocess.run(
             command, capture_output=True, text=True, timeout=90, check=False
@@ -127,7 +136,7 @@ def create_workspace_container(
         "--security-opt", "no-new-privileges",
         "--read-only",
         "--tmpfs", "/tmp:rw,nosuid,size=64m",
-        "--user", f"{os.getuid()}:{os.getgid()}",
+        "--user", sandbox_user(),
         "--mount", f"type=bind,src={workspace_dir.resolve()},dst=/workspace",
         "--workdir", "/workspace",
         IMAGE, "sleep", "infinity"

@@ -133,7 +133,7 @@ class WorkspaceToolTests(unittest.TestCase):
         "archive_path": "financials/v1",
       })
       run_python.assert_called_once_with(
-          "# test", runs_root=data / "workspaces" / wid / ".runs",
+          "# test", runs_root=data / "workspaces" / wid / ".runs", mcp_directory=None,
       )
 
     self.assertEqual(result["status"], "ok")

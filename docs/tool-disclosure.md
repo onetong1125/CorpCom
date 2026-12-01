@@ -102,3 +102,14 @@ summary = {"date": latest["date"], "close": latest["close"], "currency": history
 4. 用“查现金流净额，再找年报里管理层的解释”验证同一轮可以先后展开财报指标和公司披露两个领域，回答同时给出数值口径与原文位置。
 5. 首批用无需密钥的本地 stdio 测试 server 验证 PTC：仅添加服务配置、提供运行依赖，检查生成的函数文档，再通过真实的 `execute_python` 沙箱导入函数。一次 Python 执行连续调用两个工具，第二次消费第一次的返回值；核对 server 收到的原名、参数及脚本返回的摘要。接入 Streamable HTTP 时，用同一场景验证该传输方式。
 6. 测试 server 增加一个工具后重载，验证新函数和文档一起出现，整个过程无需手写工具适配器。移除该工具后再重载，用新脚本确认目录和可导入函数同步消失。
+
+## 使用首批 stdio 实现
+
+项目根目录的 [mcp.json](../mcp.json) 已注册官方 AKTools stdio 服务。沙箱镜像为 AKTools 使用独立 Python 环境，现有研究函数仍使用项目原先固定的 AKShare 版本。从项目根目录启动后端时设置 `CORPCOM_MCP_CONFIG=mcp.json`，修改注册文件后重启后端即可更新工具目录。
+
+领域标识为 `market`、`fundamentals`、`disclosures`。模型用 `browse_research_tools` 逐层读取目录和契约。在 `execute_python` 容器中通过 `from tools.<server> import <function>` 调用，逐工具文档位于 `/opt/corpcom-mcp/docs/<server>/`。现有独立函数沿用 `read_function_doc`。验收命令如下。
+
+```sh
+docker build -f Dockerfile.sandbox -t corpcom-sandbox:local .
+CORPCOM_DOCKER_TESTS=1 .venv/bin/python -m unittest discover -s tests -p test_mcp_ptc.py -v
+```

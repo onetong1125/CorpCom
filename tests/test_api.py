@@ -468,13 +468,13 @@ class ApiTests(unittest.TestCase):
     release = Event()
 
     def slow_ask(store, model, workspace_id, thread_id, question,
-        checkpointer, *, on_event, user_memory_dir):
+        checkpointer, **options):
       entered[thread_id].set()
       if not release.wait(15):
         raise TimeoutError("Test did not release the Agent")
       return ask_workspace(
           store, model, workspace_id, thread_id, question,
-          checkpointer, on_event=on_event, user_memory_dir=user_memory_dir,
+          checkpointer, **options,
       )
 
     requests = [
@@ -570,14 +570,14 @@ class ApiTests(unittest.TestCase):
     release = Event()
 
     def slow_ask(store, model, workspace_id, thread_id, question, checkpointer,
-      *, on_event, user_memory_dir,
+      **options,
     ):
       entered[thread_id].set()
       if not release.wait(15):
         raise TimeoutError("Test did not release the Agent")
       return ask_workspace(
           store, model, workspace_id, thread_id, question, checkpointer,
-          on_event=on_event, user_memory_dir=user_memory_dir,
+          **options,
       )
 
     with patch(

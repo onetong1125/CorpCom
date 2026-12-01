@@ -7,6 +7,7 @@ from langchain.tools import tool
 from langchain_core.tools import BaseTool, ToolException
 
 from corpcom.function_catalog import FUNCTIONS
+from corpcom.mcp_ptc.catalog import ResearchCatalog
 from corpcom.errors import ArtifactRegistrationError
 from corpcom.workspace import WorkspaceStore
 from corpcom.workspace_models import WorkspaceResearchInfo
@@ -17,8 +18,12 @@ from corpcom.agent.sandbox_tools import create_sandbox_tools
 
 def create_workspace_tools(
     data_dir: Path, workspace_id: str, *, user_memory_dir: Path | None = None,
+    catalog: ResearchCatalog | None = None,
 ) -> list[BaseTool]:
     """Bind workspace ownership without exposing it as a model-supplied argument."""
+    if catalog is None:
+        catalog = ResearchCatalog({}, {})
+
     # Tools run in worker threads, so each read owns a connection created in that worker.
     @tool
     def read_thread(thread_id: str) -> dict:
@@ -90,10 +95,24 @@ def create_workspace_tools(
     register_artifact.handle_tool_error = True
 
     @tool
+    def browse_research_tools(domain: str, server: str | None = None, tool_name: str | None = None) -> dict:
+        """List a domain, inspect one server, or read a tool's Python import and contract."""
+        if server is None:
+            if tool_name is not None:
+                raise ValueError("Specify the server for the selected tool")
+            return catalog.domain_entries(domain)
+        config = catalog.servers.get(server)
+        if config is None or domain not in config.domains:
+            raise ValueError(f"Unknown MCP server in {domain}: {server}")
+        if tool_name is None:
+            return {"server": server, "description": config.description, "tools": catalog.server_tools(server)}
+        return catalog.docs[server][tool_name]
+
+    @tool
     def read_function_doc(function_id: str) -> dict:
         """Read the import statement, signature, and full documentation of one sandbox function selected for the current task.
 
-        Choose the function using the summaries already provided in the system message.
+        Choose the function using the summaries returned by browse_research_tools.
         Call this tool only when you intend to use that function for the current request.
         Do not read unrelated function documentation or enumerate the catalog.
         Reuse documentation already present in the conversation.
@@ -124,7 +143,8 @@ def create_workspace_tools(
       *create_memory_tools(data_dir, workspace_id, user_memory_dir=user_memory_dir),
       update_research,
       read_function_doc,
-      *create_sandbox_tools(data_dir, workspace_id),
+      browse_research_tools,
+      *create_sandbox_tools(data_dir, workspace_id, mcp_directory=catalog.directory),
       *create_file_tools(data_dir, workspace_id),
       register_artifact,
       # read_file,  # 暂停注册

@@ -28,7 +28,7 @@ class SandboxResult(BaseModel):
     outputs: list[SandboxOutput]
 
 
-def create_sandbox_tools(data_dir: Path, workspace_id: str) -> list[BaseTool]:
+def create_sandbox_tools(data_dir: Path, workspace_id: str, *, mcp_directory: Path | None = None) -> list[BaseTool]:
     @tool
     def execute_python(code: str, archive_path: str) -> dict:
       """Run Python in Docker and archive selected outputs in this workspace.
@@ -74,6 +74,7 @@ def create_sandbox_tools(data_dir: Path, workspace_id: str) -> list[BaseTool]:
       execution = run_python(
           code,
           runs_root=data_dir / "workspaces" / workspace_id / ".runs",
+          mcp_directory=mcp_directory,
       )
 
       if execution["status"] != "ok":

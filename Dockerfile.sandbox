@@ -2,6 +2,12 @@ FROM python:3.11-slim
 
 RUN pip install --no-cache-dir akshare==1.19.1
 
+RUN pip install --no-cache-dir mcp==1.26.0
+
+# AKTools has its own AKShare and MCP SDK requirements.
+RUN python -m venv /opt/aktools && /opt/aktools/bin/pip install --no-cache-dir aktools==0.1.10
+
+COPY src/corpcom/mcp_ptc/client.py /opt/corpcom/corpcom/mcp_ptc/client.py
 COPY src/corpcom/__init__.py /opt/corpcom/corpcom/__init__.py
 COPY src/corpcom/market.py /opt/corpcom/corpcom/market.py
 COPY src/corpcom/fundamentals.py /opt/corpcom/corpcom/fundamentals.py

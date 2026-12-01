@@ -31,6 +31,8 @@ docker build -f Dockerfile.sandbox -t corpcom-sandbox:local .
 uv run uvicorn corpcom.api:create_app --factory --host 127.0.0.1 --port 8001
 ```
 
+要启用仓库 [mcp.json](mcp.json) 中的 AKTools，可在启动后端前设置 `export CORPCOM_MCP_CONFIG=mcp.json`，或在本地 `.env` 中设置同名变量。
+
 Redis 支持运行中的事件回放，沙箱镜像供 Agent 执行 Bash 和 Python。后端启动后可打开 [API 调试页面](http://127.0.0.1:8001/docs)。
 
 **3. 启动前端**

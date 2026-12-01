@@ -1,0 +1,135 @@
+"""Run with CORPCOM_DOCKER_TESTS=1 after building the sandbox image."""
+
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage, ToolMessage
+
+from corpcom import sandbox
+from corpcom.api import create_app, get_model
+from test_workspace_agent import ScriptedModel
+from corpcom.agent.prompt import build_workspace_prompt
+from corpcom.agent.tools import create_workspace_tools
+from corpcom.mcp_ptc.catalog import generate_function, load_catalog
+from corpcom.workspace import WorkspaceStore
+
+
+class WrapperTests(unittest.TestCase):
+    def test_python_signature_preserves_wire_names_and_omitted_vs_null(self):
+        source, doc = generate_function("demo", {
+            "name": "read-item", "inputSchema": {
+                "type": "object",
+                "properties": {"from": {}, "from_": {}, "page-size": {}},
+                "required": ["from"], "additionalProperties": False,
+            },
+        })
+        namespace = {"_call": lambda *args: args, "_missing": object()}
+        exec(source, namespace)
+        self.assertEqual(doc["import"], "from tools.demo import read_item")
+        self.assertEqual(namespace["read_item"](from_=None, page_size=4),
+                         ("demo", "read-item", {"from": None, "page-size": 4}))
+
+
+SERVER = """from mcp.server.fastmcp import FastMCP
+server = FastMCP("acceptance")
+seen = []
+
+@server.tool(name="first-value")
+def first(value: int) -> int:
+    seen.append(value)
+    return value * 2
+
+@server.tool()
+def finish(value: int) -> int:
+    return seen[0] + value
+"""
+
+ANALYSIS = """import json
+from pathlib import Path
+from tools.demo import first_value, finish
+value = finish(value=first_value(value=7))
+Path("result.json").write_text(json.dumps({"summary": {"value": value}, "outputs": []}))
+"""
+
+
+@unittest.skipUnless(os.getenv("CORPCOM_DOCKER_TESTS") == "1", "requires sandbox image and Docker")
+class SandboxMCPTests(unittest.TestCase):
+    def test_discover_compose_and_reload_in_real_execute_python(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        image = os.getenv("CORPCOM_TEST_IMAGE", sandbox.IMAGE)
+        self.enterContext(patch.object(sandbox, "IMAGE", image))
+        with WorkspaceStore(root) as store:
+            wid = store.create_workspace("MCP acceptance").id
+        config = root / "mcp.json"
+        changes = ["", "@server.tool()\ndef extra() -> int:\n    return 9\n", ""]
+        for generation, change in enumerate(changes):
+            with self.subTest(generation=generation):
+                directory = root / f"catalog-{generation}"
+                directory.mkdir()
+                config.write_text(json.dumps({"mcpServers": {"demo": {
+                    "type": "stdio", "command": "python",
+                    "args": ["-c", SERVER + change + "\nserver.run()"],
+                    "domains": ["market"], "description": "Arithmetic fixture",
+                    "tool_exposure_mode": "detailed" if generation == 1 else "summary",
+                }}}))
+                catalog = load_catalog(config, directory)
+                tools = {t.name: t for t in create_workspace_tools(root, wid, catalog=catalog)}
+                prompt = build_workspace_prompt({}, initialize_research=False, catalog=catalog)
+                self.assertNotIn("first_value", prompt)
+                self.assertNotIn("first_value", tools)
+                browse = tools["browse_research_tools"]
+                domain = browse.invoke({"domain": "market"})
+                self.assertEqual("tools" in domain["servers"][0], generation == 1)
+                detail = browse.invoke({"domain": "market", "server": "demo", "tool_name": "first_value"})
+                self.assertIn("value", detail["inputSchema"]["required"])
+                self.assertEqual(detail["import"], "from tools.demo import first_value")
+                doc_path = directory / "docs/demo/first_value.md"
+                self.assertIn(detail["import"], doc_path.read_text())
+                if generation == 1:
+                    analysis = ANALYSIS + "\nfrom tools.demo import extra\nassert extra() == 9"
+                else:
+                    analysis = ANALYSIS + "\nfrom tools import demo\nassert not hasattr(demo, 'extra')"
+                result = tools["execute_python"].invoke({"code": analysis, "archive_path": "check/v1"})
+                self.assertEqual(result, {"status": "ok", "result": {"value": 21}, "artifacts": []})
+
+        # Start the HTTP app from its configured registration file. Only the
+        # model responses and the unrelated Redis event sink are substituted.
+        model = ScriptedModel(responses=[
+            AIMessage(content="", tool_calls=[{
+                "name": "browse_research_tools", "args": {"domain": "market"}, "id": "domain",
+            }]),
+            AIMessage(content="", tool_calls=[{
+                "name": "browse_research_tools",
+                "args": {"domain": "market", "server": "demo"}, "id": "server",
+            }]),
+            AIMessage(content="", tool_calls=[{
+                "name": "browse_research_tools",
+                "args": {"domain": "market", "server": "demo", "tool_name": "first_value"}, "id": "doc",
+            }]),
+            AIMessage(content="", tool_calls=[{
+                "name": "execute_python", "args": {"code": ANALYSIS, "archive_path": "check/v1"},
+                "id": "compose",
+            }]),
+            AIMessage(content="结果为 21。"),
+        ])
+        with (
+            patch.dict(os.environ, CORPCOM_MCP_CONFIG=str(config), CORPCOM_REDIS_URL="redis://localhost"),
+            patch("corpcom.api.Redis.from_url"),
+        ):
+            app = create_app(root)
+            app.dependency_overrides[get_model] = lambda: model
+            with TestClient(app) as client:
+                base = f"/api/workspaces/{wid}/threads"
+                thread = client.post(base, json={"title": "PTC"}).json()
+                response = client.post(f"{base}/{thread['id']}/messages", json={"content": "组合调用"})
+                self.assertEqual(response.status_code, 201, response.text)
+        results = {m.tool_call_id: json.loads(m.content) for m in model.requests[-1]
+                   if isinstance(m, ToolMessage)}
+        self.assertNotIn("tools", results["domain"]["servers"][0])
+        self.assertEqual(results["doc"]["import"], "from tools.demo import first_value")
+        self.assertEqual(results["compose"], {"status": "ok", "result": {"value": 21}, "artifacts": []})
