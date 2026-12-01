@@ -2,7 +2,8 @@
   "mcpServers": {
     "aktools": {
       "type": "stdio",
-      "command": "/opt/aktools/bin/aktools-mcp",
+      "command": "uvx",
+      "args": ["--from", "aktools==0.1.10", "aktools-mcp"],
       "domains": ["market", "fundamentals"],
       "description": "发现并查询 AKShare 的行情和财务数据接口。",
       "tool_exposure_mode": "summary"

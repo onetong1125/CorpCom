@@ -63,7 +63,7 @@ def create_sandbox_tools(data_dir: Path, workspace_id: str, *, mcp_directory: Pa
         {"summary": {"rows": 2},
          "outputs": [{"path": "financials.json", "kind": "data"}]}
 
-        Execution is limited to 90 seconds.
+        Execution is limited to 180 seconds with the MCP catalog mounted, otherwise 90 seconds.
         On success, return the summary in result and saved file references
         in artifacts. relative_path identifies each saved copy within the
         data directory. Use execute_bash to find and read files under /workspace.

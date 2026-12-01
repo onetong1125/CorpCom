@@ -12,6 +12,7 @@ _workspace_locks: dict[str, Lock] = {}
 _workspace_locks_guard = Lock()
 
 IMAGE = "corpcom-sandbox:local"
+MCP_TIMEOUT_SECONDS = 180
 
 
 def sandbox_user() -> str:
@@ -50,22 +51,25 @@ def run_python(
         "--mount", f"type=bind,src={work_dir},dst=/workspace",
         "--workdir", "/workspace",
     ]
+    timeout = 90
     if mcp_directory is not None:
+        timeout = MCP_TIMEOUT_SECONDS
         command.extend([
+            "--volume", "/var/mcp-home",
             "--mount", f"type=bind,src={mcp_directory.resolve()},dst=/opt/corpcom-mcp,readonly",
             "--env", "PYTHONPATH=/opt/corpcom:/opt/corpcom-mcp",
         ])
     command.extend([IMAGE, "python", "/execution/analysis.py"])
     try:
         completed = subprocess.run(
-            command, capture_output=True, text=True, timeout=90, check=False
+            command, capture_output=True, text=True, timeout=timeout, check=False
         )
     except subprocess.TimeoutExpired:
         subprocess.run(
             ["docker", "rm", "-f", container_name],
             capture_output=True, text=True, timeout=10, check=True,
         )
-        return {"status": "error", "error": "sandbox timed out after 90 seconds", "run_dir": str(run_dir)}
+        return {"status": "error", "error": f"sandbox timed out after {timeout} seconds", "run_dir": str(run_dir)}
 
     if completed.returncode:
         return {

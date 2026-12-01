@@ -63,7 +63,10 @@ class ApiTests(unittest.TestCase):
     temporary = TemporaryDirectory()
     self.addCleanup(temporary.cleanup)
     self.root = Path(temporary.name)
+    config = self.root / "mcp.json"
+    config.write_text('{"mcpServers": {}}')
     self.enterContext(patch.dict(os.environ, {
+      "CORPCOM_MCP_CONFIG": str(config),
       "CORPCOM_CORS_ORIGINS": "http://localhost:5173",
       "CORPCOM_REDIS_URL": "redis://127.0.0.1:6380/0",
     }))

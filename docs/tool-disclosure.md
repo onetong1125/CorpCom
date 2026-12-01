@@ -1,8 +1,6 @@
 # 研究工具与数据的渐进式披露
 
-设计草案，待审阅。目标是注册一个 MCP server 后，模型就能写 Python，在 CorpCom 沙箱中导入并调用该服务的工具。这种调用方式称为 PTC（Programmatic Tool Calling）。领域目录帮助模型找到正确的 Python 入口，生成器负责按 MCP schema 生成函数和文档。已有独立函数继续使用原来的 Python 导入路径。
-
-当前系统提示会列出每个已登记数据函数的摘要，模型通过 `read_function_doc` 读取选中函数的签名和文档。本设计将研究数据目录首次展示的粒度从函数调整到领域。下文的 MCP 服务用于说明计划中的接入方式。[现有函数目录](../src/corpcom/function_catalog.py)
+CorpCom 在系统提示中列出可用研究领域。模型用 `browse_research_tools` 展开领域、服务和工具契约，再在 `execute_python` 沙箱中导入选中的函数。通过 Python 组合调用 MCP 工具称为 PTC（Programmatic Tool Calling）。独立数据函数继续使用原有导入路径。[领域目录](../src/corpcom/mcp_ptc/catalog.py) · [独立函数目录](../src/corpcom/function_catalog.py)
 
 ## 基础工具的可见性
 
@@ -24,7 +22,7 @@
 
 ## 第二层 · 领域内有哪些服务和函数
 
-模型展开一个领域后，收到该领域的条目。独立函数与 MCP 服务并列呈现，服务内的工具归在各自服务名下。服务按配置映射到一个或多个领域；跨领域服务沿用同一服务标识，每个领域只展示与该领域有关的工具。像 AKTools 这样通过通用工具检索不同数据集的服务，可以在多个领域引用同一组工具。
+模型展开一个领域后，收到该领域的条目。独立函数与 MCP 服务并列呈现，服务内的工具归在各自服务名下。服务按配置映射到一个或多个领域；同一服务在多个领域共用一份工具清单。像 AKTools 这样通过通用工具检索不同数据集的服务，可以在多个领域引用同一组工具。
 
 | 条目 | 领域展开后模型看到的内容 | 下一步 |
 | --- | --- | --- |
@@ -46,7 +44,7 @@
 | 模型选择 | 披露内容 | 如何执行 |
 | --- | --- | --- |
 | MCP 服务 | 服务适用场景、已知覆盖范围、领域内工具的名称与一句话说明。 | 从中选一个工具，继续读取该工具的契约。 |
-| MCP 工具 | 生成的 Python 导入语句、函数签名、参数说明、调用示例，以及服务提供的输出结构。 | 模型把导入和调用写进 Python 脚本，交给沙箱执行。生成的函数通过沙箱 MCP 客户端发起 `tools/call`，返回值留在脚本里继续计算。 |
+| MCP 工具 | 生成的 Python 导入语句、函数签名、工具说明、输入 schema，以及服务提供的输出 schema。 | 模型把导入和调用写进 Python 脚本，交给沙箱执行。生成的函数通过沙箱 MCP 客户端发起 `tools/call`，返回值留在脚本里继续计算。 |
 | 独立函数 | 沿用 `read_function_doc(function_id)` 返回的 Python 导入语句、签名和完整文档，包括已记录的单位、口径与返回字段。 | 模型在现有 Python 沙箱中导入并调用该函数。 |
 
 选中服务时先给工具清单；只有选中具体工具，才展开其完整契约。`detailed` 允许从第二层直接走到工具契约。目录和详情读取都只返回元数据。已有契约仍在当前上下文中时，可以直接复用。
@@ -59,20 +57,28 @@
 2. `ToolFunctionGenerator` 按服务生成一个 Python 模块，按工具生成一个函数和一份 Markdown 文档。函数保留 Python 参数名到协议字段原名的映射，函数体调用 `_call_mcp_tool(server_name, tool_name, arguments)`。模块、文档和客户端配置一起发布到沙箱。模型看到的导入路径是 `tools.<server>`。[函数生成器](https://github.com/ginlix-ai/LangAlpha/blob/2a3145e1da05ca665c7a3d0490da7021871e7fe1/src/ptc_agent/core/tool_generator.py#L188) · [沙箱工具安装](https://github.com/ginlix-ai/LangAlpha/blob/2a3145e1da05ca665c7a3d0490da7021871e7fe1/src/ptc_agent/core/sandbox/tool_overlay.py#L460)
 3. 执行脚本时，沙箱内的客户端按服务配置走 stdio 或 Streamable HTTP，并将结果还原成 Python 值。LangAlpha 可通过沙箱内的 supervisor 复用服务进程，也支持当前解释器直接调用。模型可以在一次代码执行中串联多次调用，只交回需要的结果。[沙箱客户端](https://github.com/ginlix-ai/LangAlpha/blob/2a3145e1da05ca665c7a3d0490da7021871e7fe1/src/ptc_agent/core/sandbox/mcp_client_runtime.py#L2056)
 
-### CorpCom 的接入方案
+### CorpCom 的注册与启动
 
-| 环节 | 首版设计 |
+从项目根目录启动后端，默认读取 [mcp.json](../mcp.json)。开发者在 `mcpServers` 中增加一项并重启后端，即可发现新的 stdio 服务。服务标识用可导入的 Python 模块名。下表的 `args` 是 JSON 字符串数组，包版本固定在注册文件中。
+
+| 包来源 | `command` | `args` 示例 |
+| --- | --- | --- |
+| PyPI | `uvx` | `["--from", "aktools==0.1.10", "aktools-mcp"]` |
+| npm | `npx` | `["-y", "@modelcontextprotocol/server-filesystem@2026.8.31", "/workspace"]` |
+
+每项还需设置 `type: "stdio"`、`domains` 和 `description`。领域标识为 `market`、`fundamentals`、`disclosures`。`tool_exposure_mode` 默认为 `summary`。沙箱镜像预装通用启动器和 MCP 客户端，启动器在容器内获取指定包及其依赖。首次部署这版镜像需按 README 构建一次。此后接入普通 Python 或 npm 服务只涉及注册文件。发现容器和执行容器各自使用临时可写的包目录，运行第三方包需要能访问对应软件源。每个服务的发现时限为 180 秒。挂载 MCP 目录的 Python 执行也有 180 秒，包括下载依赖、启动服务和执行研究脚本的时间。[沙箱镜像](../Dockerfile.sandbox) · [沙箱客户端](../src/corpcom/mcp_ptc/client.py)
+
+| 后端启动时的变化 | 对应动作 |
 | --- | --- |
-| 注册 | 每个 server 配一次稳定标识、连接参数、所属领域、一句话说明和展示模式。stdio 配置容器内可用的命令及参数；HTTP 配置从容器可达的 URL 和凭证引用。新增服务无需逐函数修改 CorpCom 的注册表。 |
-| 发现 | 配置生效时，用沙箱同款镜像、连接配置和网络执行发现，读完 `tools/list` 的所有分页。让目录展示和实际执行使用同一份工具清单。普通工具归入服务配置的领域；需要细分的跨领域服务可以指定工具与领域的对应关系。 |
-| 生成 | 移植 LangAlpha 的函数名与参数名映射、Python 模块及文档生成逻辑。每个 server 生成 `tools/<server>.py`，每个工具生成一份带导入语句的文档。相同工具名由服务模块区分。生成后的目录可按 server 或工具读取；任何领域工具都无需逐一绑定给模型。 |
-| 交付给 Docker | 将生成的 `tools/` 包、文档、客户端及连接配置作为一套产物发布。首批建议在 `execute_python` 的临时容器中只读挂载到 `/opt/corpcom-mcp`，并将它加入原有的 `PYTHONPATH`。如果以后需要在 Workspace 的常驻容器中通过 Bash 调用 MCP，可复用同一套产物。[Docker 启动逻辑](../src/corpcom/sandbox.py) · [沙箱镜像](../Dockerfile.sandbox) |
-| 调用 | 模型通过 `execute_python` 执行研究代码。沙箱客户端按注册的传输方式调用：stdio 在容器内启动已配置的 server 命令，HTTP 连接远端服务。首版采用 LangAlpha 的进程内调用路径，一次脚本中可复用连接。 |
-| 返回 | 函数把服务结果交还 Python。脚本可以筛选、计算或保存原始数据，按现有执行入口的约定交回摘要和产物。协议错误或工具错误应让调用方看见，不得被记成有效研究证据。 |
+| 新注册服务，或命令、参数发生变化（含包版本） | 在沙箱中按该配置启动服务，读完 `tools/list` 所有分页，生成该服务的产物。 |
+| 缺少某服务的模块、逐工具文档或索引 | 对该服务重新发现并生成。 |
+| 配置和产物均未变 | 从持久化索引加载目录，跳过发现，保留产物及其修改时间。 |
+| 只改领域、摘要或展示模式 | 读取新的展示配置，复用原工具契约。 |
+| 删除服务 | 发布时移除对应模块、文档和索引。下次执行脚本时，该服务的模块已不可导入。 |
 
-**注册的前提。** 通用 MCP 客户端及其依赖须随沙箱镜像提供。HTTP 服务需要容器能访问的地址；容器内的 `localhost` 指向容器自身。stdio 服务还需要它的可执行程序和依赖，镜像缺少时需安装或随服务打包。凭证只在连接时解析，生成的模块、文档和提示词只含引用。若选择把服务密钥注入容器环境，同容器的研究脚本也能读取它；需对沙箱隐藏密钥的 HTTP 服务应由受控代理代加鉴权。
+产物位于项目根目录的 `mcp-server/`。`current` 指向完整的当前版本，其中 `tools/<server>.py` 提供函数，`docs/<server>/<function>.md` 提供逐工具文档，`index/<server>.json` 保存供目录查询的工具契约和发现所用配置，`servers.json` 保存执行时的启动命令与参数。后端先在同一文件系统暂存变更，复用未变服务的文件，全部成功后一次切换 `current`。发现失败会报告服务名和原因，阻止本次启动，保留上次发布的目录。[启动入口](../src/corpcom/api.py) · [发现与发布](../src/corpcom/mcp_ptc/catalog.py)
 
-**配置更新。** 首版建议在后端启动或显式重载时重新发现并生成。先生成完整目录再发布，下一次研究执行使用新目录；移除的服务或工具同时从目录、文档和可导入模块中移除。LangAlpha 的跨 Workspace 共享部署和常驻 supervisor 可在出现相应需求时单独引入。
+`execute_python` 将当前版本只读挂载到 `/opt/corpcom-mcp` 并加入 `PYTHONPATH`。模型用 `from tools.<server> import <function>` 导入；首次调用按发现时的同一份启动配置建立 stdio 会话，同一脚本后续调用复用该会话。服务结果留在 Python 中，可继续计算或按执行约定写入结果文件。[Docker 启动逻辑](../src/corpcom/sandbox.py)
 
 ### 一个真实工具的 PTC 示例
 
@@ -100,14 +106,11 @@ summary = {"date": latest["date"], "close": latest["close"], "currency": history
 2. 用同一组服务分别验证两种配置。`summary` 在选择服务后显示工具清单；`detailed` 在选择领域后显示工具清单。两个路径都在选中具体工具后才出现参数 schema。
 3. 分别通过 MCP 和独立函数完成一次取数。检查调用记录，目录与详情读取期间没有发起研究数据查询，执行时使用的是模型选定的服务与工具或沙箱函数。
 4. 用“查现金流净额，再找年报里管理层的解释”验证同一轮可以先后展开财报指标和公司披露两个领域，回答同时给出数值口径与原文位置。
-5. 首批用无需密钥的本地 stdio 测试 server 验证 PTC：仅添加服务配置、提供运行依赖，检查生成的函数文档，再通过真实的 `execute_python` 沙箱导入函数。一次 Python 执行连续调用两个工具，第二次消费第一次的返回值；核对 server 收到的原名、参数及脚本返回的摘要。接入 Streamable HTTP 时，用同一场景验证该传输方式。
-6. 测试 server 增加一个工具后重载，验证新函数和文档一起出现，整个过程无需手写工具适配器。移除该工具后再重载，用新脚本确认目录和可导入函数同步消失。
+5. 在项目 `mcp.json` 中加入镜像未预装的固定版本服务。启动后通过 `browse_research_tools` 读到导入语句，再通过 `execute_python` 实际调用并核对返回值。
+6. 原样重启，检查没有 `MCP tools/list` 日志，且产物目录、内容和修改时间一致。修改一个包的版本并重启，只有该服务出现发现日志。删除它并重启，检查目录、模块和文档已移除，并在沙箱验证导入抛出 `ModuleNotFoundError`。
+7. 配置一个无法启动的服务，确认后端报告失败服务与原因，当前已发布目录保持原状。删除某个有效服务的一份工具文档后重启，确认只重新发现该服务并补全文件。
 
-## 使用首批 stdio 实现
-
-项目根目录的 [mcp.json](../mcp.json) 已注册官方 AKTools stdio 服务。沙箱镜像为 AKTools 使用独立 Python 环境，现有研究函数仍使用项目原先固定的 AKShare 版本。从项目根目录启动后端时设置 `CORPCOM_MCP_CONFIG=mcp.json`，修改注册文件后重启后端即可更新工具目录。
-
-领域标识为 `market`、`fundamentals`、`disclosures`。模型用 `browse_research_tools` 逐层读取目录和契约。在 `execute_python` 容器中通过 `from tools.<server> import <function>` 调用，逐工具文档位于 `/opt/corpcom-mcp/docs/<server>/`。现有独立函数沿用 `read_function_doc`。验收命令如下。
+Docker 回归测试可以从项目根目录运行。
 
 ```sh
 docker build -f Dockerfile.sandbox -t corpcom-sandbox:local .

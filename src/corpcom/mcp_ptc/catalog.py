@@ -1,13 +1,18 @@
-"""Discover stdio servers inside Docker and publish a per-startup Python tool package."""
+"""Discover stdio tools in Docker and publish a persistent research catalog."""
 
+import fcntl
 import json
 import keyword
+import logging
+import os
 import re
+import shutil
 import subprocess
-from uuid import uuid4
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -118,56 +123,126 @@ class ResearchCatalog:
         return {"servers": servers, "functions": functions}
 
 
-def load_catalog(config_path: Path, directory: Path) -> ResearchCatalog:
-    """Build into a fresh, private directory before publishing it to an agent."""
-    servers = Registration.model_validate_json(config_path.read_bytes()).mcpServers
-    for name in servers:
-        if python_name(name) != name:
-            raise ValueError(f"Use a Python module identifier for server {name!r}")
-    transport = {name: config.model_dump(include={"command", "args"})
-                 for name, config in servers.items()}
-    config_json = json.dumps(transport)
+def discover_server(name: str, launch: dict) -> list[dict]:
+    """Run tools/list using the same launch entry that the wrappers will use."""
+    logging.getLogger(__name__).info("MCP tools/list: %s", name)
     probe = (
         "import asyncio, json, sys; from corpcom.mcp_ptc.client import discover; "
         "json.dump(asyncio.run(discover(json.load(sys.stdin))), sys.stdout)"
     )
     container = f"corpcom-discover-{uuid4().hex}"
     command = [
-         "docker", "run", "--rm", "--name", container, "-i", "--read-only", "--tmpfs", "/tmp",
-         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-         "--memory", "1g", "--pids-limit", "64", "--user", sandbox.sandbox_user(),
-         sandbox.IMAGE, "python", "-c", probe,
+        "docker", "run", "--rm", "--name", container, "-i", "--read-only", "--tmpfs", "/tmp",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--volume", "/var/mcp-home", "--memory", "1g", "--pids-limit", "64",
+        "--user", sandbox.sandbox_user(), sandbox.IMAGE, "python", "-c", probe,
     ]
     try:
-        response = subprocess.run(command, input=config_json, text=True, capture_output=True, timeout=90)
+        response = subprocess.run(
+            command, input=json.dumps({name: launch}), text=True, capture_output=True,
+            timeout=sandbox.MCP_TIMEOUT_SECONDS,
+        )
     except subprocess.TimeoutExpired:
-        subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=10, check=True)
-        raise
+        subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=10)
+        raise RuntimeError(f"MCP discovery timed out after {sandbox.MCP_TIMEOUT_SECONDS} seconds: {name}") from None
+    except OSError as exc:
+        raise RuntimeError(f"MCP discovery failed for {name}: {exc}") from exc
     if response.returncode:
-        raise RuntimeError(f"MCP discovery failed: {response.stderr[-4000:]}")
-    discovered = json.loads(response.stdout)
-    package = directory / "tools"
-    package.mkdir()
-    (package / "__init__.py").touch()
-    (directory / "servers.json").write_text(config_json)
+        raise RuntimeError(f"MCP discovery failed for {name} (exit {response.returncode}): {response.stderr.strip()}")
+    return json.loads(response.stdout)[name]
+
+
+def render_server(snapshot: Path, server: str, tools: list[dict]) -> dict:
+    package = snapshot / "tools"
     docs = {}
-    for server, tools in discovered.items():
-        docs[server] = {}
-        doc_dir = directory / "docs" / server
-        doc_dir.mkdir(parents=True)
-        module = ["from corpcom.mcp_ptc.client import call as _call\n_missing = object()\n"]
-        for tool in tools:
-            name = python_name(tool["name"])
-            if name in docs[server]:
-                raise ValueError(f"Duplicate generated name: {server}.{name}")
-            source, doc = generate_function(server, tool)
-            module.append(source)
-            docs[server][name] = doc
-            (doc_dir / f"{name}.md").write_text(
-                f"# {server}.{name}\n\n{doc['description']}\n\n"
-                f"```python\n{doc['import']}\n```\n\nSignature: `{doc['signature']}`\n\n"
-                + json.dumps({k: v for k, v in doc.items() if k.endswith("Schema")},
-                             ensure_ascii=False, indent=2) + "\n"
-            )
-        (package / f"{server}.py").write_text("\n".join(module))
-    return ResearchCatalog(servers, docs, directory)
+    doc_dir = snapshot / "docs" / server
+    doc_dir.mkdir(parents=True)
+    module = ["from corpcom.mcp_ptc.client import call as _call\n_missing = object()\n"]
+    for tool in tools:
+        name = python_name(tool["name"])
+        if name in docs:
+            raise ValueError(f"Duplicate generated name: {server}.{name}")
+        source, doc = generate_function(server, tool)
+        module.append(source)
+        docs[name] = doc
+        (doc_dir / f"{name}.md").write_text(
+            f"# {server}.{name}\n\n{doc['description']}\n\n"
+            f"```python\n{doc['import']}\n```\n\nSignature: `{doc['signature']}`\n\n"
+            + json.dumps({k: v for k, v in doc.items() if k.endswith("Schema")},
+                         ensure_ascii=False, indent=2) + "\n"
+        )
+    (package / f"{server}.py").write_text("\n".join(module))
+    return docs
+
+
+# Bump when the generated wrapper or index format changes.
+GENERATOR_VERSION = 1
+
+
+def _cached_docs(current: Path, server: str, launch: dict) -> dict | None:
+    index = current / "index" / f"{server}.json"
+    if not index.is_file() or not (current / "tools" / f"{server}.py").is_file():
+        return None
+    entry = json.loads(index.read_text())
+    if entry["version"] != GENERATOR_VERSION or entry["launch"] != launch:
+        return None
+    docs_dir = current / "docs" / server
+    if not docs_dir.is_dir() or any(not (docs_dir / f"{name}.md").is_file() for name in entry["tools"]):
+        return None
+    return entry["tools"]
+
+
+def load_catalog(config_path: Path, directory: Path) -> ResearchCatalog:
+    """Serialize startup reconciliation; a single rename publishes the complete checkout."""
+    directory = directory.resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        servers = Registration.model_validate_json(config_path.read_bytes()).mcpServers
+        for name in servers:
+            if python_name(name) != name:
+                raise ValueError(f"Use a Python module identifier for server {name!r}")
+        return _publish(directory, servers)
+
+
+def _publish(root: Path, servers: dict[str, StdioServer]) -> ResearchCatalog:
+    current = root / "current"
+    launches = {name: server.model_dump(include={"command", "args"})
+                for name, server in servers.items()}
+    cached = {name: _cached_docs(current, name, launch) for name, launch in launches.items()}
+    launch_file = current / "servers.json"
+    if (all(docs is not None for docs in cached.values())
+            and (current / "tools/__init__.py").is_file()
+            and launch_file.is_file() and json.loads(launch_file.read_text()) == launches):
+        return ResearchCatalog(servers, cached, current.resolve())
+
+    # Stage on the same filesystem. Hard links preserve unchanged server files,
+    # including their inode and mtime, without writing into the active snapshot.
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        staging = Path(temp) / "snapshot"
+        for subdir in ("tools", "docs", "index"):
+            (staging / subdir).mkdir(parents=True)
+        (staging / "tools/__init__.py").touch()
+        (staging / "servers.json").write_text(json.dumps(launches))
+        for name, launch in launches.items():
+            index = Path("index") / f"{name}.json"
+            module = Path("tools") / f"{name}.py"
+            if cached[name] is None:
+                docs = render_server(staging, name, discover_server(name, launch))
+                entry = {"version": GENERATOR_VERSION, "launch": launch, "tools": docs}
+                (staging / index).write_text(json.dumps(entry, ensure_ascii=False))
+                cached[name] = docs
+            else:
+                os.link(current / index, staging / index)
+                os.link(current / module, staging / module)
+                shutil.copytree(current / "docs" / name, staging / "docs" / name, copy_function=os.link)
+
+        previous = current.resolve() if current.is_symlink() else None
+        published = root / f"snapshot-{uuid4().hex}"
+        staging.rename(published)
+        link = Path(temp) / "current"
+        link.symlink_to(published.name)
+        link.replace(current)
+        if previous is not None:
+            shutil.rmtree(previous)
+    return ResearchCatalog(servers, cached, published)

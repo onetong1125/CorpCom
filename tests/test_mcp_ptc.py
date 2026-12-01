@@ -35,6 +35,81 @@ class WrapperTests(unittest.TestCase):
                          ("demo", "read-item", {"from": None, "page-size": 4}))
 
 
+class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.config = root / "mcp.json"
+        self.directory = (root / "mcp-server").resolve()
+        self.servers = {
+            name: {"type": "stdio", "command": "uvx", "args": ["--from", f"{name}==1.0", name],
+                   "description": name, "domains": ["market"]}
+            for name in ("one", "two")
+        }
+        self.probe = self.enterContext(patch("corpcom.mcp_ptc.catalog.discover_server"))
+        self.probe.return_value = [{"name": "quote", "inputSchema": {"type": "object"}}]
+
+    def restart(self):
+        self.config.write_text(json.dumps({"mcpServers": self.servers}))
+        self.probe.reset_mock()
+        return load_catalog(self.config, self.directory)
+
+    def test_restart_upgrade_and_removal(self):
+        first = self.restart().directory
+        index = first / "index/two.json"
+        unchanged = index.stat()
+        self.assertEqual(self.restart().directory, first)
+        self.probe.assert_not_called()
+        self.assertEqual(index.stat().st_mtime_ns, unchanged.st_mtime_ns)
+
+        self.servers["one"]["args"][1] = "one==2.0"
+        catalog = self.restart()
+        self.probe.assert_called_once_with("one", {
+            "command": "uvx", "args": ["--from", "one==2.0", "one"],
+        })
+        self.assertEqual((catalog.directory / "index/two.json").stat().st_ino, unchanged.st_ino)
+        del self.servers["one"]
+        catalog = self.restart()
+        self.probe.assert_not_called()
+        self.assertNotIn("one", catalog.docs)
+        for artifact in ("index/one.json", "tools/one.py", "docs/one"):
+            self.assertFalse((catalog.directory / artifact).exists())
+
+    def test_repair_only_the_server_with_a_missing_artifact(self):
+        catalog = self.restart()
+        for artifact in ("index/one.json", "tools/one.py", "docs/one/quote.md"):
+            with self.subTest(artifact=artifact):
+                (catalog.directory / artifact).unlink()
+                other = (catalog.directory / "tools/two.py").stat()
+                catalog = self.restart()
+                self.probe.assert_called_once_with("one", {
+                    "command": "uvx", "args": ["--from", "one==1.0", "one"],
+                })
+                self.assertTrue((catalog.directory / artifact).is_file())
+                self.assertEqual((catalog.directory / "tools/two.py").stat().st_ino, other.st_ino)
+
+    def test_display_changes_reuse_snapshot_and_survive_a_failed_update(self):
+        before = self.restart().directory
+        self.servers["one"].update(description="new description", tool_exposure_mode="detailed")
+        catalog = self.restart()
+        self.probe.assert_not_called()
+        self.assertEqual(catalog.directory, before)
+        entry = catalog.domain_entries("market")["servers"][0]
+        self.assertEqual(entry["summary"], "new description")
+        self.assertEqual(entry["tools"][0]["tool"], "quote")
+
+        for server in self.servers.values():
+            server["args"][1] = server["args"][1].replace("1.0", "2.0")
+        self.probe.side_effect = [[], RuntimeError("MCP discovery failed for two: invalid version")]
+        with self.assertRaisesRegex(RuntimeError, "two: invalid version"):
+            self.restart()
+        self.assertEqual((self.directory / "current").resolve(), before)
+        self.assertEqual(set(self.directory.iterdir()), {
+            before, self.directory / "current", self.directory / ".lock",
+        })
+        self.assertIn("one==1.0", (before / "servers.json").read_text())
+        self.assertTrue((before / "docs/one/quote.md").is_file())
+
+
 SERVER = """from mcp.server.fastmcp import FastMCP
 server = FastMCP("acceptance")
 seen = []
@@ -69,8 +144,7 @@ class SandboxMCPTests(unittest.TestCase):
         changes = ["", "@server.tool()\ndef extra() -> int:\n    return 9\n", ""]
         for generation, change in enumerate(changes):
             with self.subTest(generation=generation):
-                directory = root / f"catalog-{generation}"
-                directory.mkdir()
+                directory = root / "catalog"
                 config.write_text(json.dumps({"mcpServers": {"demo": {
                     "type": "stdio", "command": "python",
                     "args": ["-c", SERVER + change + "\nserver.run()"],
@@ -88,7 +162,7 @@ class SandboxMCPTests(unittest.TestCase):
                 detail = browse.invoke({"domain": "market", "server": "demo", "tool_name": "first_value"})
                 self.assertIn("value", detail["inputSchema"]["required"])
                 self.assertEqual(detail["import"], "from tools.demo import first_value")
-                doc_path = directory / "docs/demo/first_value.md"
+                doc_path = catalog.directory / "docs/demo/first_value.md"
                 self.assertIn(detail["import"], doc_path.read_text())
                 if generation == 1:
                     analysis = ANALYSIS + "\nfrom tools.demo import extra\nassert extra() == 9"

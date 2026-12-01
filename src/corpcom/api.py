@@ -86,7 +86,6 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         root.mkdir(parents=True, exist_ok=True)
         # Keep the checkpoint connection open for the application's lifetime.
         with (
-            TemporaryDirectory(prefix="mcp-", dir=root) as tool_dir,
             Redis.from_url(
                 os.environ["CORPCOM_REDIS_URL"],
                 decode_responses=True,
@@ -97,8 +96,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         ):
             app.state.redis = redis_client
             app.state.checkpointer = checkpointer
-            config = os.getenv("CORPCOM_MCP_CONFIG")
-            catalog = load_catalog(Path(config), Path(tool_dir)) if config else None
+            config = Path(os.getenv("CORPCOM_MCP_CONFIG", "mcp.json")).resolve()
+            catalog = load_catalog(config, config.parent / "mcp-server")
             app.state.coordinator = RunCoordinator(
                 checkpointer, redis_client, max_concurrent_runs=2,
                 user_memory_dir=user_memory_dir, catalog=catalog,

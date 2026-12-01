@@ -13,7 +13,12 @@ from mcp.client.stdio import stdio_client
 
 @asynccontextmanager
 async def connect(config):
-    params = StdioServerParameters(command=config["command"], args=config.get("args", []))
+    # Package installers and numeric libraries run within the sandbox's PID budget.
+    params = StdioServerParameters(
+        command=config["command"], args=config["args"],
+        env={"HOME": "/var/mcp-home", "UV_CONCURRENT_INSTALLS": "2",
+             "TOKIO_WORKER_THREADS": "2", "OPENBLAS_NUM_THREADS": "1"},
+    )
     async with stdio_client(params) as streams, ClientSession(*streams) as session:
         await session.initialize()
         yield session

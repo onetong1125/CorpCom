@@ -9,3 +9,4 @@ __pycache__/
 runs/
 !src/corpcom/runs/
 data/
+mcp-server/
