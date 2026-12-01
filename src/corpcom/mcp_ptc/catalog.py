@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
@@ -18,6 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from corpcom import sandbox
 from corpcom.function_catalog import FUNCTIONS, list_function_summaries
+from corpcom.mcp_ptc import launch_label
+
+logger = logging.getLogger(__name__)
 
 DOMAINS = {
     "market": "行情：查询证券价格走势。",
@@ -125,7 +129,6 @@ class ResearchCatalog:
 
 def discover_server(name: str, launch: dict) -> list[dict]:
     """Run tools/list using the same launch entry that the wrappers will use."""
-    logging.getLogger(__name__).info("MCP tools/list: %s", name)
     probe = (
         "import asyncio, json, sys; from corpcom.mcp_ptc.client import discover; "
         "json.dump(asyncio.run(discover(json.load(sys.stdin))), sys.stdout)"
@@ -137,6 +140,8 @@ def discover_server(name: str, launch: dict) -> list[dict]:
         "--volume", "/var/mcp-home", "--memory", "1g", "--pids-limit", "64",
         "--user", sandbox.sandbox_user(), sandbox.IMAGE, "python", "-c", probe,
     ]
+    logger.info("MCP 启动临时发现容器 server=%s container=%s launch=%s",
+                name, container, launch_label(launch))
     try:
         response = subprocess.run(
             command, input=json.dumps({name: launch}), text=True, capture_output=True,
@@ -211,11 +216,14 @@ def _publish(root: Path, servers: dict[str, StdioServer]) -> ResearchCatalog:
                 for name, server in servers.items()}
     cached = {name: _cached_docs(current, name, launch) for name, launch in launches.items()}
     launch_file = current / "servers.json"
+    previous_launches = json.loads(launch_file.read_text()) if launch_file.is_file() else {}
     if (all(docs is not None for docs in cached.values())
             and (current / "tools/__init__.py").is_file()
-            and launch_file.is_file() and json.loads(launch_file.read_text()) == launches):
+            and launch_file.is_file() and previous_launches == launches):
+        logger.info("MCP 复用工具目录 servers=%s path=%s", ", ".join(servers) or "[]", current)
         return ResearchCatalog(servers, cached, current.resolve())
 
+    updated = []
     # Stage on the same filesystem. Hard links preserve unchanged server files,
     # including their inode and mtime, without writing into the active snapshot.
     with tempfile.TemporaryDirectory(dir=root) as temp:
@@ -228,10 +236,27 @@ def _publish(root: Path, servers: dict[str, StdioServer]) -> ResearchCatalog:
             index = Path("index") / f"{name}.json"
             module = Path("tools") / f"{name}.py"
             if cached[name] is None:
-                docs = render_server(staging, name, discover_server(name, launch))
+                if name not in previous_launches:
+                    reason = "新增服务"
+                elif previous_launches[name] != launch:
+                    reason = f"启动配置变更 previous={launch_label(previous_launches[name])}"
+                else:
+                    reason = "产物缺失或生成格式更新"
+                logger.info("MCP 需要发现 server=%s reason=%s launch=%s", name, reason, launch_label(launch))
+                started = monotonic()
+                try:
+                    tools = discover_server(name, launch)
+                except Exception as exc:
+                    logger.error("MCP 发现失败 server=%s elapsed=%.2fs reason=%s",
+                                 name, monotonic() - started, exc)
+                    raise
+                logger.info("MCP 发现成功，开始生成模块、文档和索引 server=%s tools=%d elapsed=%.2fs",
+                            name, len(tools), monotonic() - started)
+                docs = render_server(staging, name, tools)
                 entry = {"version": GENERATOR_VERSION, "launch": launch, "tools": docs}
                 (staging / index).write_text(json.dumps(entry, ensure_ascii=False))
                 cached[name] = docs
+                updated.append(name)
             else:
                 os.link(current / index, staging / index)
                 os.link(current / module, staging / module)
@@ -243,6 +268,9 @@ def _publish(root: Path, servers: dict[str, StdioServer]) -> ResearchCatalog:
         link = Path(temp) / "current"
         link.symlink_to(published.name)
         link.replace(current)
+        logger.info("MCP 产物已发布 path=%s updated=%s reused=%s removed=%s", current,
+                    updated, [name for name in servers if name not in updated],
+                    sorted(previous_launches.keys() - servers.keys()))
         if previous is not None:
             shutil.rmtree(previous)
     return ResearchCatalog(servers, cached, published)

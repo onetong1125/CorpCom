@@ -18,7 +18,19 @@ from test_workspace_agent import ScriptedModel
 from corpcom.agent.prompt import build_workspace_prompt
 from corpcom.agent.tools import create_workspace_tools
 from corpcom.mcp_ptc.catalog import generate_function, load_catalog
+from corpcom.mcp_ptc import launch_label
 from corpcom.workspace import WorkspaceStore
+
+
+class ProgressTests(unittest.TestCase):
+    def test_launch_label_shows_pinned_package_and_omits_other_arguments(self):
+        self.assertEqual(launch_label({"command": "uvx", "args": [
+            "--from", "demo==1.2.3", "entry", "--token", "secret",
+        ]}), "uvx demo==1.2.3")
+        self.assertEqual(launch_label({"command": "npx", "args": [
+            "-y", "@org/server@1.2.3", "secret",
+        ]}), "npx @org/server@1.2.3")
+        self.assertEqual(launch_label({"command": "python", "args": ["-c", "secret"]}), "python")
 
 
 class WrapperTests(unittest.TestCase):
@@ -113,6 +125,8 @@ class CatalogTests(unittest.TestCase):
 
 
 SERVER = """from mcp.server.fastmcp import FastMCP
+import sys
+print("fixture server started", file=sys.stderr, flush=True)
 server = FastMCP("acceptance")
 seen = []
 
@@ -200,6 +214,12 @@ class SandboxMCPTests(unittest.TestCase):
                     analysis = ANALYSIS + "\nfrom tools import demo\nassert not hasattr(demo, 'extra')"
                 result = tools["execute_python"].invoke({"code": analysis, "archive_path": "check/v1"})
                 self.assertEqual(result, {"status": "ok", "result": {"value": 21}, "artifacts": []})
+                logs = subprocess.check_output(
+                    ["docker", "logs", f"corpcom-workspace-{wid}"], stderr=subprocess.STDOUT, text=True,
+                )
+                self.assertIn("MCP 启动服务 server=demo", logs)
+                self.assertIn("MCP tools/call 完成 server=demo tool=finish", logs)
+                self.assertIn("fixture server started", logs)
 
         # Start the HTTP app from its configured registration file. Only the
         # model responses and the unrelated Redis event sink are substituted.

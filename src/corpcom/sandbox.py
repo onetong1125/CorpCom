@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -110,9 +111,11 @@ def run_workspace_python(
     run_dir.mkdir(parents=True)
     (run_dir / "analysis.py").write_text(code)
     timeout = MCP_TIMEOUT_SECONDS if mcp_directory is not None else 90
+    logging.getLogger(__name__).info("Workspace 执行 Python workspace=%s execution=%s container=corpcom-workspace-%s",
+                                     workspace_id, run_dir.name, workspace_id)
     completed = _workspace_exec(
         workspace_id, workspace_dir, mcp_directory, f"/workspace/.runs/{run_dir.name}",
-        ["python", "/opt/corpcom/sandbox_python.py", str(timeout)], timeout,
+        ["env", f"CORPCOM_EXECUTION_ID={run_dir.name}", "python", "/opt/corpcom/sandbox_python.py", str(timeout)], timeout,
     )
     return _python_result(completed, run_dir)
 

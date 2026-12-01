@@ -2,33 +2,54 @@
 
 import atexit
 import json
+import logging
 import os
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 
 from anyio.from_thread import start_blocking_portal
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from corpcom.mcp_ptc import launch_label
+
+# docker exec has its own stderr. Send MCP logs to the container's Docker log stream.
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+destination = os.getenv("CORPCOM_MCP_LOG")
+handler = logging.FileHandler(destination) if destination else logging.StreamHandler()
+execution = os.getenv("CORPCOM_EXECUTION_ID", "-")
+handler.setFormatter(logging.Formatter(f"%(levelname)s %(name)s execution={execution} %(message)s"))
+logger.addHandler(handler)
+logger.propagate = False
+
 
 @asynccontextmanager
-async def connect(config):
+async def connect(name, config):
     # Package installers and numeric libraries run within the sandbox's PID budget.
+    started = monotonic()
+    logger.info("MCP 启动服务 server=%s launch=%s", name, launch_label(config))
+    env = {"HOME": "/var/mcp-home", "UV_CONCURRENT_INSTALLS": "2",
+           "TOKIO_WORKER_THREADS": "2", "OPENBLAS_NUM_THREADS": "1"}
+    if config["command"] == "npx":
+        env["npm_config_loglevel"] = "http"
     params = StdioServerParameters(
         command=config["command"], args=config["args"],
-        env={"HOME": "/var/mcp-home", "UV_CONCURRENT_INSTALLS": "2",
-             "TOKIO_WORKER_THREADS": "2", "OPENBLAS_NUM_THREADS": "1"},
+        env=env,
     )
-    async with stdio_client(params) as streams, ClientSession(*streams) as session:
+    async with stdio_client(params, errlog=handler.stream) as streams, ClientSession(*streams) as session:
         await session.initialize()
+        logger.info("MCP 会话就绪 server=%s elapsed=%.2fs", name, monotonic() - started)
         yield session
 
 
 async def discover(servers):
     schemas = {}
     for name, config in servers.items():
-        async with connect(config) as session:
+        async with connect(name, config) as session:
+            logger.info("MCP tools/list server=%s", name)
             schemas[name] = []
             cursor = None
             while True:
@@ -57,11 +78,26 @@ def call(server, tool, arguments):
         if server not in _sessions:
             catalog = Path(os.environ.get("CORPCOM_MCP_ROOT", "/opt/corpcom-mcp"))
             servers = json.loads((catalog / "servers.json").read_text())
-            context = _portal.wrap_async_context_manager(connect(servers[server]))
-            _sessions[server] = _stack.enter_context(context)
-    response = _portal.call(_sessions[server].call_tool, tool, arguments)
-    if response.isError:
-        raise RuntimeError(f"{server}.{tool}: {response.content}")
+            context = _portal.wrap_async_context_manager(connect(server, servers[server]))
+            try:
+                _sessions[server] = _stack.enter_context(context)
+            except Exception as exc:
+                cause = exc
+                while isinstance(cause, BaseExceptionGroup):
+                    cause = cause.exceptions[0]
+                logger.error("MCP 会话启动失败 server=%s error=%s", server, cause)
+                raise
+    started = monotonic()
+    logger.info("MCP tools/call 开始 server=%s tool=%s", server, tool)
+    try:
+        response = _portal.call(_sessions[server].call_tool, tool, arguments)
+        if response.isError:
+            raise RuntimeError(f"{server}.{tool}: {response.content}")
+    except Exception as exc:
+        logger.error("MCP tools/call 失败 server=%s tool=%s elapsed=%.2fs error=%s",
+                     server, tool, monotonic() - started, type(exc).__name__)
+        raise
+    logger.info("MCP tools/call 完成 server=%s tool=%s elapsed=%.2fs", server, tool, monotonic() - started)
     if response.structuredContent is not None:
         value = response.structuredContent
         return value["result"] if set(value) == {"result"} else value
