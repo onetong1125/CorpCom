@@ -39,6 +39,8 @@ CorpCom 在系统提示中列出可用研究领域。模型用 `browse_research_
 
 若将同一个 `aktools` 服务配置为 `detailed`，模型在行情目录中还能看到 `search_interfaces`（查找行情接口）、`describe_interface`（读取接口说明）和 `get_data`（按参数取数）。各工具的参数在选中时展开。
 
+公司披露领域注册了 `cninfo`，使用 `summary` 模式。查询“上次研究以来发布的公告”时，按披露日期调用 `search_announcements`。查询指定财年的年报时，按报告期调用 `list_reports`，再把返回的原文地址交给 `read_document`，用 `query` 定位关键词、用 `pages` 读取命中页。[上游工具参数](https://github.com/youhaozhao/cninfo-mcp/blob/main/docs/tools.md)
+
 ## 第三层 · 选中条目的详情
 
 | 模型选择 | 披露内容 | 如何执行 |
@@ -64,7 +66,7 @@ CorpCom 在系统提示中列出可用研究领域。模型用 `browse_research_
 | 包来源 | `command` | `args` 示例 |
 | --- | --- | --- |
 | PyPI | `uvx` | `["--from", "aktools==0.1.10", "aktools-mcp"]` |
-| npm | `npx` | `["-y", "@modelcontextprotocol/server-filesystem@2026.8.31", "/workspace"]` |
+| npm | `npx` | `["-y", "@youhaozhao/cninfo-mcp@3.0.0"]` |
 
 每项还需设置 `type: "stdio"`、`domains` 和 `description`。领域标识为 `market`、`fundamentals`、`disclosures`。`tool_exposure_mode` 默认为 `summary`。沙箱镜像预装通用启动器和 MCP 客户端，启动器在容器内获取指定包及其依赖。首次部署这版镜像需按 README 构建一次。此后接入普通 Python 或 npm 服务只涉及注册文件。后端在临时容器中发现工具。Workspace 第一次执行时下载所需包，并将包缓存在该 Workspace 常驻容器的可写卷 /var/mcp-home 中。同一容器中的后续调用复用已安装的固定版本。新工作区、容器重建或版本升级时可能需要重新下载。每个服务的发现时限为 180 秒。挂载 MCP 目录的 Python 执行也有 180 秒，包括下载依赖、启动服务和执行研究脚本的时间。[沙箱镜像](../Dockerfile.sandbox) · [沙箱客户端](../src/corpcom/mcp_ptc/client.py)
 
