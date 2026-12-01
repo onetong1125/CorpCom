@@ -1,4 +1,4 @@
-"""Run one Python program in the local Docker sandbox."""
+"""Run research programs in local Docker sandboxes."""
 
 import argparse
 import json
@@ -71,6 +71,10 @@ def run_python(
         )
         return {"status": "error", "error": f"sandbox timed out after {timeout} seconds", "run_dir": str(run_dir)}
 
+    return _python_result(completed, run_dir)
+
+
+def _python_result(completed: subprocess.CompletedProcess, run_dir: Path) -> dict:
     if completed.returncode:
         return {
             "status": "error",
@@ -79,6 +83,8 @@ def run_python(
             "run_dir": str(run_dir),
         }
 
+    if run_dir.resolve() != run_dir:
+        return {"status": "error", "error": "run directory was redirected", "run_dir": str(run_dir)}
     result_file = run_dir / "result.json"
     if result_file.is_symlink():
         return {"status": "error", "error": "result.json must be a regular file", "run_dir": str(run_dir)}
@@ -93,30 +99,45 @@ def run_python(
         return {"status": "error", "error": f"invalid result.json: {exc}", "run_dir": str(run_dir)}
     return {"status": "ok", "result": result, "run_dir": str(run_dir)}
 
-def run_bash(
-    command: str,
-    *,
-    workspace_id: str,
-    workspace_dir: Path,
-    timeout_seconds: int = 90
-) -> dict:
-    """Run a shell command in the workspace's shared container."""
-    container_id = ensure_workspace_container(workspace_id, workspace_dir)
 
-    completed = subprocess.run(
-        [
-            "docker", "exec",
-            "--workdir", "/workspace",
-            container_id,
-            "timeout", "--signal=KILL", f"{timeout_seconds}s",
-            "bash", "-c", command,
-        ],
-        capture_output=True,
-        check=False,
-        text=True,
-        timeout=timeout_seconds + 12,
+def run_workspace_python(
+    code: str, *, workspace_id: str, workspace_dir: Path, mcp_directory: Path | None = None,
+) -> dict:
+    runs = workspace_dir.resolve() / ".runs"
+    if runs.is_symlink():
+        raise ValueError("Workspace .runs must be a directory inside the workspace")
+    run_dir = runs / uuid.uuid4().hex
+    run_dir.mkdir(parents=True)
+    (run_dir / "analysis.py").write_text(code)
+    timeout = MCP_TIMEOUT_SECONDS if mcp_directory is not None else 90
+    completed = _workspace_exec(
+        workspace_id, workspace_dir, mcp_directory, f"/workspace/.runs/{run_dir.name}",
+        ["python", "/opt/corpcom/sandbox_python.py", str(timeout)], timeout,
+    )
+    return _python_result(completed, run_dir)
+
+
+def _workspace_exec(
+    workspace_id: str, workspace_dir: Path, mcp_directory: Path | None,
+    workdir: str, argv: list[str], timeout: int,
+) -> subprocess.CompletedProcess:
+    container = ensure_workspace_container(workspace_id, workspace_dir, mcp_directory)
+    return subprocess.run(
+        ["docker", "exec", "--workdir", workdir, container, *argv],
+        capture_output=True, text=True, timeout=timeout + 12,
     )
 
+
+def run_bash(
+    command: str, *, workspace_id: str, workspace_dir: Path, timeout_seconds: int = 90,
+    mcp_directory: Path | None = None,
+) -> dict:
+    """Run a shell command in the workspace's shared container."""
+    completed = _workspace_exec(
+        workspace_id, workspace_dir, mcp_directory, "/workspace",
+        ["timeout", "--signal=KILL", f"{timeout_seconds}s", "bash", "-c", command],
+        timeout_seconds,
+    )
     return {
         "exit_code": completed.returncode,
         "stdout": completed.stdout,
@@ -126,6 +147,8 @@ def run_bash(
 def create_workspace_container(
     workspace_id: str,
     workspace_dir: Path,
+    catalog_root: Path | None,
+    layout: str,
 ) -> str:
     """Start a persistent container backed by the workspace directory."""
     container_name = f"corpcom-workspace-{workspace_id}"
@@ -143,8 +166,16 @@ def create_workspace_container(
         "--user", sandbox_user(),
         "--mount", f"type=bind,src={workspace_dir.resolve()},dst=/workspace",
         "--workdir", "/workspace",
-        IMAGE, "sleep", "infinity"
+        "--label", f"corpcom.workspace-layout={layout}",
     ]
+    if catalog_root is not None:
+        command.extend([
+            "--volume", "/var/mcp-home",
+            "--mount", f"type=bind,src={catalog_root},dst=/opt/corpcom-mcp,readonly",
+            "--env", "PYTHONPATH=/opt/corpcom:/opt/corpcom-mcp/current",
+            "--env", "CORPCOM_MCP_ROOT=/opt/corpcom-mcp/current",
+        ])
+    command.extend([IMAGE, "sleep", "infinity"])
 
     completed = subprocess.run(
         command,
@@ -158,6 +189,7 @@ def create_workspace_container(
 def ensure_workspace_container(
     workspace_id: str,
     workspace_dir: Path,
+    mcp_directory: Path | None = None,
 ) -> str:
     """Return a running container for the workspace, creating it if needed."""
     with _workspace_locks_guard:
@@ -167,6 +199,9 @@ def ensure_workspace_container(
 
     with workspace_lock:
         container_name = f"corpcom-workspace-{workspace_id}"
+        # Bind the stable parent: catalog publication switches its current symlink.
+        catalog_root = mcp_directory.parent.resolve() if mcp_directory is not None else None
+        layout = f"shared-v1:{workspace_dir.resolve()}:{catalog_root or ''}"
 
         completed = subprocess.run(
             [
@@ -174,7 +209,7 @@ def ensure_workspace_container(
                 "-a",
                 "--no-trunc",
                 "--filter", f"name=^/{container_name}$",
-                "--format", "{{.ID}}\t{{.State}}",
+                "--format", '{{.ID}}\t{{.State}}\t{{.Label "corpcom.workspace-layout"}}',
             ],
             capture_output=True,
             text=True,
@@ -182,11 +217,15 @@ def ensure_workspace_container(
             timeout=10,
         )
 
-        output = completed.stdout.strip()
+        output = completed.stdout.rstrip("\n")
         if not output:
-            return create_workspace_container(workspace_id, workspace_dir)
+            return create_workspace_container(workspace_id, workspace_dir, catalog_root, layout)
 
-        container_id, state = output.split("\t")
+        container_id, state, existing_layout = output.split("\t")
+        if existing_layout != layout:
+            # Pre-migration containers lack the shared Python runtime or MCP mounts.
+            subprocess.run(["docker", "rm", "-fv", container_id], check=True, capture_output=True, timeout=30)
+            return create_workspace_container(workspace_id, workspace_dir, catalog_root, layout)
         if state == "running":
             return container_id
         if state in ("created", "exited"):

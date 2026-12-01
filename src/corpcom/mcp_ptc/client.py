@@ -2,6 +2,7 @@
 
 import atexit
 import json
+import os
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from threading import Lock
@@ -54,7 +55,8 @@ def call(server, tool, arguments):
         if _portal is None:
             _portal = _stack.enter_context(start_blocking_portal())
         if server not in _sessions:
-            servers = json.loads(Path("/opt/corpcom-mcp/servers.json").read_text())
+            catalog = Path(os.environ.get("CORPCOM_MCP_ROOT", "/opt/corpcom-mcp"))
+            servers = json.loads((catalog / "servers.json").read_text())
             context = _portal.wrap_async_context_manager(connect(servers[server]))
             _sessions[server] = _stack.enter_context(context)
     response = _portal.call(_sessions[server].call_tool, tool, arguments)

@@ -69,11 +69,11 @@ data/
 | `execute_bash` | 同一 Workspace 复用一个 Docker 容器，工作目录为 `/workspace`。每次命令使用独立进程，文件可跨调用和会话读取。命令默认限时 90 秒。 |
 | `write_file` / `edit_file` | 按相对路径写入或编辑 UTF-8 文本。编辑默认要求旧片段唯一匹配。同一进程的文件工具按路径加锁，直接从 Bash 写入的文件不受该锁保护。 |
 | `register_artifact` | 将工作区中已有的文件原地登记为产物，同一路径重复登记复用 ID。编辑后下载的是最新内容。 |
-| `execute_python` | 在独立容器中执行脚本，将声明的输出文件从本轮目录复制到任务目录并登记。上传文件也会自动登记。 |
+| `execute_python` | 与 Bash 共用 Workspace 的容器和文件。每次调用启动新的 Python 进程，工作目录为 `/workspace/.runs/<执行编号>`。声明的输出从本轮目录复制到任务目录并登记。脚本超时只清理本次执行的进程。 |
 
 ### 手动生命周期与依赖维护
 
-共享容器名为 `corpcom-workspace-<workspace_id>`。等待研究结束并停止后端后，可用 `docker stop <容器名>` 停止容器，下次调用 Bash 会重新启动它。若已删除该容器，下次调用会新建容器并挂载原工作区目录。
+共享容器名为 `corpcom-workspace-<workspace_id>`。等待研究结束并停止后端后，可用 `docker stop <容器名>` 停止容器，下次调用 Bash 或 Python 会重新启动它。若已删除该容器，下次调用会新建容器并挂载原工作区目录。容器重建后首次使用第三方 MCP 包时会重新安装。部署此版本需先重建镜像，后端会在首次使用时替换旧挂载布局的容器。
 
 更新依赖时，修改 [Dockerfile.sandbox](../Dockerfile.sandbox)，重新构建 `corpcom-sandbox:local` 镜像，然后停止并删除使用旧镜像的工作区容器。工作区文件保存在宿主机，容器的 `/tmp` 为临时目录。
 

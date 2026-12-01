@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -134,12 +136,40 @@ Path("result.json").write_text(json.dumps({"summary": {"value": value}, "outputs
 
 @unittest.skipUnless(os.getenv("CORPCOM_DOCKER_TESTS") == "1", "requires sandbox image and Docker")
 class SandboxMCPTests(unittest.TestCase):
+    def test_workspace_timeout_reaps_detached_children_and_preserves_other_call(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        with WorkspaceStore(root) as store:
+            wid = store.create_workspace("workspace timeout").id
+        self.addCleanup(subprocess.run, ["docker", "rm", "-fv", f"corpcom-workspace-{wid}"],
+                        capture_output=True, check=True)
+        config = root / "mcp.json"
+        config.write_text('{"mcpServers":{}}')
+        catalog = load_catalog(config, root / "catalog")
+        tools = {t.name: t for t in create_workspace_tools(root, wid, catalog=catalog)}
+        workspace = root / "workspaces" / wid
+        before = tools["execute_bash"].invoke({"command": "hostname"})["stdout"].strip()
+        with ThreadPoolExecutor() as pool, patch.object(sandbox, "MCP_TIMEOUT_SECONDS", 2):
+            survivor = pool.submit(tools["execute_bash"].invoke, {"command": "sleep 3 && hostname"})
+            timed = tools["execute_python"].invoke({"archive_path": "check/v1", "code": (
+                "import os, subprocess, time\nfrom pathlib import Path\n"
+                "child = subprocess.Popen(['sleep','30'], start_new_session=True)\n"
+                "Path('/workspace/pids').write_text(f'{os.getpid()} {child.pid}')\ntime.sleep(30)"
+            )})
+            self.assertEqual(timed["status"], "error")
+            self.assertIn("sandbox timed out after 2 seconds", timed["error"])
+            self.assertEqual(survivor.result()["stdout"].strip(), before)
+        pids = (workspace / "pids").read_text().split()
+        check = " && ".join(f"test ! -e /proc/{int(pid)}" for pid in pids)
+        self.assertEqual(tools["execute_bash"].invoke({"command": check})["exit_code"], 0)
+
     def test_discover_compose_and_reload_in_real_execute_python(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         image = os.getenv("CORPCOM_TEST_IMAGE", sandbox.IMAGE)
         self.enterContext(patch.object(sandbox, "IMAGE", image))
         with WorkspaceStore(root) as store:
             wid = store.create_workspace("MCP acceptance").id
+        self.addCleanup(subprocess.run, ["docker", "rm", "-fv", f"corpcom-workspace-{wid}"],
+                        capture_output=True, check=True)
         config = root / "mcp.json"
         changes = ["", "@server.tool()\ndef extra() -> int:\n    return 9\n", ""]
         for generation, change in enumerate(changes):

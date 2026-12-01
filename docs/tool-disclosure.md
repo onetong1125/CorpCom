@@ -66,7 +66,7 @@ CorpCom 在系统提示中列出可用研究领域。模型用 `browse_research_
 | PyPI | `uvx` | `["--from", "aktools==0.1.10", "aktools-mcp"]` |
 | npm | `npx` | `["-y", "@modelcontextprotocol/server-filesystem@2026.8.31", "/workspace"]` |
 
-每项还需设置 `type: "stdio"`、`domains` 和 `description`。领域标识为 `market`、`fundamentals`、`disclosures`。`tool_exposure_mode` 默认为 `summary`。沙箱镜像预装通用启动器和 MCP 客户端，启动器在容器内获取指定包及其依赖。首次部署这版镜像需按 README 构建一次。此后接入普通 Python 或 npm 服务只涉及注册文件。发现容器和执行容器各自使用临时可写的包目录，运行第三方包需要能访问对应软件源。每个服务的发现时限为 180 秒。挂载 MCP 目录的 Python 执行也有 180 秒，包括下载依赖、启动服务和执行研究脚本的时间。[沙箱镜像](../Dockerfile.sandbox) · [沙箱客户端](../src/corpcom/mcp_ptc/client.py)
+每项还需设置 `type: "stdio"`、`domains` 和 `description`。领域标识为 `market`、`fundamentals`、`disclosures`。`tool_exposure_mode` 默认为 `summary`。沙箱镜像预装通用启动器和 MCP 客户端，启动器在容器内获取指定包及其依赖。首次部署这版镜像需按 README 构建一次。此后接入普通 Python 或 npm 服务只涉及注册文件。后端在临时容器中发现工具。Workspace 第一次执行时下载所需包，并将包缓存在该 Workspace 常驻容器的可写卷 /var/mcp-home 中。同一容器中的后续调用复用已安装的固定版本。新工作区、容器重建或版本升级时可能需要重新下载。每个服务的发现时限为 180 秒。挂载 MCP 目录的 Python 执行也有 180 秒，包括下载依赖、启动服务和执行研究脚本的时间。[沙箱镜像](../Dockerfile.sandbox) · [沙箱客户端](../src/corpcom/mcp_ptc/client.py)
 
 | 后端启动时的变化 | 对应动作 |
 | --- | --- |
@@ -78,7 +78,7 @@ CorpCom 在系统提示中列出可用研究领域。模型用 `browse_research_
 
 产物位于项目根目录的 `mcp-server/`。`current` 指向完整的当前版本，其中 `tools/<server>.py` 提供函数，`docs/<server>/<function>.md` 提供逐工具文档，`index/<server>.json` 保存供目录查询的工具契约和发现所用配置，`servers.json` 保存执行时的启动命令与参数。后端先在同一文件系统暂存变更，复用未变服务的文件，全部成功后一次切换 `current`。发现失败会报告服务名和原因，阻止本次启动，保留上次发布的目录。[启动入口](../src/corpcom/api.py) · [发现与发布](../src/corpcom/mcp_ptc/catalog.py)
 
-`execute_python` 将当前版本只读挂载到 `/opt/corpcom-mcp` 并加入 `PYTHONPATH`。模型用 `from tools.<server> import <function>` 导入；首次调用按发现时的同一份启动配置建立 stdio 会话，同一脚本后续调用复用该会话。服务结果留在 Python 中，可继续计算或按执行约定写入结果文件。[Docker 启动逻辑](../src/corpcom/sandbox.py)
+Workspace 常驻容器把目录根只读挂载到 `/opt/corpcom-mcp`，其 `current` 目录加入 `PYTHONPATH`。后端发布新目录后，下一个 Python 进程即可导入新版本。模型用 `from tools.<server> import <function>` 导入；首次调用按发现时的同一份启动配置建立 stdio 会话，同一脚本后续调用复用该会话。服务结果留在 Python 中，可继续计算或按执行约定写入结果文件。[Docker 启动逻辑](../src/corpcom/sandbox.py)
 
 ### 一个真实工具的 PTC 示例
 

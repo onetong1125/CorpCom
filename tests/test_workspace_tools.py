@@ -90,7 +90,7 @@ class WorkspaceToolTests(unittest.TestCase):
       run_bash.assert_called_once_with(
           "exit 7",
           workspace_id=wid,
-          workspace_dir=data / "workspaces" / wid,
+          workspace_dir=data / "workspaces" / wid, mcp_directory=None,
       )
 
     self.assertEqual(result, execution)
@@ -126,14 +126,14 @@ class WorkspaceToolTests(unittest.TestCase):
       },
     }
     with patch(
-        "corpcom.agent.sandbox_tools.run_python", return_value=execution,
+        "corpcom.agent.sandbox_tools.run_workspace_python", return_value=execution,
     ) as run_python:
       result = tools["execute_python"].invoke({
         "code": "# test",
         "archive_path": "financials/v1",
       })
       run_python.assert_called_once_with(
-          "# test", runs_root=data / "workspaces" / wid / ".runs", mcp_directory=None,
+          "# test", workspace_id=wid, workspace_dir=data / "workspaces" / wid, mcp_directory=None,
       )
 
     self.assertEqual(result["status"], "ok")
@@ -206,7 +206,7 @@ class WorkspaceToolTests(unittest.TestCase):
       },
     }
     with patch(
-        "corpcom.agent.sandbox_tools.run_python", return_value=execution,
+        "corpcom.agent.sandbox_tools.run_workspace_python", return_value=execution,
     ):
       with self.assertRaisesRegex(
           ValueError, "output path must stay within",
