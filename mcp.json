@@ -8,6 +8,14 @@
       "description": "发现并查询 AKShare 的行情和财务数据接口。",
       "tool_exposure_mode": "summary"
     },
+    "yahoo_finance": {
+      "type": "stdio",
+      "command": "env",
+      "args": ["UV_CONCURRENT_DOWNLOADS=2", "uvx", "--from", "benethos-yahoo-finance-mcp==0.13.11", "benethos-yahoo-finance-mcp"],
+      "domains": ["market"],
+      "description": "通过 Yahoo Finance 查询港股和美股报价、复权日线及成交量，港股代码如 0700.HK，美股代码如 AAPL。",
+      "tool_exposure_mode": "summary"
+    },
     "cninfo": {
       "type": "stdio",
       "command": "npx",

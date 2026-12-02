@@ -30,11 +30,12 @@ CorpCom 在系统提示中列出可用研究领域。模型用 `browse_research_
 | MCP 服务，`summary` | 服务标识和一句话用途 | 选服务，读使用说明和相关工具清单。 |
 | MCP 服务，`detailed` | 服务标识和一句话用途，下列每个相关工具的名称和一句话用途 | 可直接选工具读契约，也可先读服务说明。 |
 
-例如，若给行情领域配置 `aktools` 为 `summary`，模型会看到以下两行。两行中的市场和数据口径决定当前问题应选哪一项。
+展开行情领域后，模型根据市场和价格口径选择数据源。
 
 | 类型与标识 | 用途 |
 | --- | --- |
 | MCP 服务 · `aktools` | 检索 AKShare 行情接口，按市场、标的和日期获取数据。 |
+| MCP 服务 · `yahoo_finance` | 通过 Yahoo Finance 查询港美股报价、复权日线及成交量。 |
 | 独立函数 · `market.get_price_history` | 获取指定期间的沪深股票日频前复权收盘价。 |
 
 若将同一个 `aktools` 服务配置为 `detailed`，模型在行情目录中还能看到 `search_interfaces`（查找行情接口）、`describe_interface`（读取接口说明）和 `get_data`（按参数取数）。各工具的参数在选中时展开。
@@ -95,16 +96,24 @@ Workspace 常驻容器把目录根只读挂载到 `/opt/corpcom-mcp`，其 `curr
 
 在 Docker Desktop 打开 **Containers → corpcom-workspace-<workspace_id> → Logs**，可实时看到 MCP 服务启动、启动器输出的下载和安装进度、会话就绪，以及 `tools/call` 和耗时。客户端日志带有 `execution`，第三方进程按原样输出 stderr。命令行 `docker logs -f <容器名>` 读取相同的内容。发现阶段的容器名为 `corpcom-discover-…`，退出后自动删除，发现结果和失败原因可在后端控制台查看。
 
-### 一个真实工具的 PTC 示例
+### 港美股行情的 PTC 示例
 
-以下选用 LangAlpha 的 `yf_price.get_stock_history` 说明预期调用形态；CorpCom 仍需先注册该服务。脚本读取近一个月的港股日线，在沙箱中选出末条记录，只把日期、价格和币种交给后续报告。示例是研究脚本片段，使用 `execute_python` 时还需按现有约定写入结果文件。[原工具签名和返回字段](https://github.com/ginlix-ai/LangAlpha/blob/2a3145e1da05ca665c7a3d0490da7021871e7fe1/plugins/yfinance/yf_price_mcp_server.py#L212)
+`yahoo_finance` 使用社区维护的只读 MCP，无需账户或 API Key。`get_quote` 返回报价和币种；价格可能延迟，返回值没有报价时间戳。`get_history` 使用自动复权的开高低收，按交易所当地日期返回数据，结束日期不包含在结果中。下面的沙箱脚本对比腾讯和苹果在同一个交易日的收盘价。[上游工具说明](https://github.com/benethos-hub/yahoo-finance-mcp)
 
 ```python
-from tools.yf_price import get_stock_history
+import json
+from pathlib import Path
+from tools.yahoo_finance import get_history, get_quote
 
-history = get_stock_history(ticker="0700.HK", period="1mo", interval="1d")
-latest = history["data"][-1]
-summary = {"date": latest["date"], "close": latest["close"], "currency": history["currency"]}
+summary = {}
+for symbol in ("0700.HK", "AAPL"):
+    history = get_history(symbol=symbol, start="2024-11-22", end="2024-11-23", interval="1d")
+    row = history["rows"][0]
+    summary[symbol] = {
+        "date": row["date"], "adjusted_close": row["Close"], "volume": row["Volume"],
+        "currency": get_quote(symbol=symbol)["currency"], "source": "Yahoo Finance",
+    }
+Path("result.json").write_text(json.dumps({"summary": summary, "outputs": []}))
 ```
 
 ## 披露与执行示例
