@@ -26,8 +26,8 @@ cp .env.example .env
 **2. 启动 Redis 和后端**
 
 ```bash
-docker compose up -d redis
-docker build -f Dockerfile.sandbox -t corpcom-sandbox:local .
+docker compose up -d redis                                      # 启动Redis服务
+docker build -f Dockerfile.sandbox -t corpcom-sandbox:local .   # 构建研究沙箱镜像
 uv run uvicorn corpcom.api:create_app --factory --host 127.0.0.1 --port 8001
 ```
 
