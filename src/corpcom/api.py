@@ -9,6 +9,7 @@ from typing import Annotated
 from contextlib import asynccontextmanager
 from anyio import create_task_group
 from redis import Redis
+from redis.exceptions import RedisError
 
 from dotenv import load_dotenv
 from collections.abc import AsyncIterator, Mapping
@@ -94,6 +95,11 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             str(root / "checkpoints.sqlite")
         ) as checkpointer,
         ):
+            try:
+                redis_client.ping()
+            except RedisError as exc:
+                raise RuntimeError("Redis 启动检查失败，请检查 Redis 服务和 CORPCOM_REDIS_URL") from exc
+            logger.info("Redis 启动检查通过")
             app.state.redis = redis_client
             app.state.checkpointer = checkpointer
             config = Path(os.getenv("CORPCOM_MCP_CONFIG", "mcp.json")).resolve()

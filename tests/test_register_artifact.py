@@ -97,7 +97,11 @@ class RegisterArtifactTests(unittest.TestCase):
         artifact_id = result['artifact_id']
         config = self.data / 'mcp.json'
         config.write_text('{"mcpServers": {}}')
-        with patch.dict(os.environ, CORPCOM_MCP_CONFIG=str(config)), TestClient(create_app(self.data)) as client:
+        with (
+            patch.dict(os.environ, CORPCOM_MCP_CONFIG=str(config), CORPCOM_REDIS_URL="redis://localhost"),
+            patch("corpcom.api.Redis.from_url"),
+            TestClient(create_app(self.data)) as client,
+        ):
             url = f'/api/workspaces/{self.wid}'
             listed = client.get(url).json()['artifacts']
             self.assertEqual([a['id'] for a in listed], [artifact_id])

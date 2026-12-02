@@ -15,6 +15,7 @@ import httpx
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from openai import APIConnectionError
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from corpcom.api import create_app, get_model
 from corpcom.agent.runtime import ask_workspace
@@ -90,6 +91,15 @@ class ApiTests(unittest.TestCase):
     self.assertEqual(result.status_code, 201, result.text)
     self.thread = result.json()
     self.thread_url = self.url + f"/threads/{self.thread['id']}"
+
+  def test_startup_fails_before_mcp_discovery_when_redis_is_unavailable(self):
+    self.redis.ping.side_effect = RedisConnectionError("Connection refused")
+    with patch("corpcom.api.load_catalog") as load_catalog:
+      with self.assertRaisesRegex(RuntimeError, "Redis 启动检查失败") as raised:
+        with TestClient(create_app(self.root / "data")):
+          pass
+      load_catalog.assert_not_called()
+    self.assertIs(raised.exception.__cause__, self.redis.ping.side_effect)
 
   def test_memory_index_preview_follows_app_config_and_workspace(self):
     data = self.root / "data"
