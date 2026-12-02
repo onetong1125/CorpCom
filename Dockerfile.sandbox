@@ -2,9 +2,16 @@ FROM python:3.11-slim
 
 RUN pip install --no-cache-dir akshare==1.19.1
 
+RUN pip install --no-cache-dir mcp==1.26.0
+
+# Generic package launchers for registered stdio servers.
+RUN pip install --no-cache-dir uv==0.9.13 nodejs-wheel==22.14.0 && mkdir -m 1777 /var/mcp-home
+
+COPY src/corpcom/sandbox_python.py /opt/corpcom/sandbox_python.py
+COPY src/corpcom/mcp_ptc/client.py src/corpcom/mcp_ptc/worker.py src/corpcom/mcp_ptc/__init__.py /opt/corpcom/corpcom/mcp_ptc/
 COPY src/corpcom/__init__.py /opt/corpcom/corpcom/__init__.py
 COPY src/corpcom/market.py /opt/corpcom/corpcom/market.py
 COPY src/corpcom/fundamentals.py /opt/corpcom/corpcom/fundamentals.py
 
-ENV PYTHONPATH=/opt/corpcom PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONPATH=/opt/corpcom PYTHONDONTWRITEBYTECODE=1 CORPCOM_MCP_LOG=/proc/1/fd/2
 WORKDIR /workspace

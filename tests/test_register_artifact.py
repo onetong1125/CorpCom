@@ -1,6 +1,7 @@
 """Verify explicit artifact registration through storage, tools, and HTTP reads."""
 
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -94,7 +95,13 @@ class RegisterArtifactTests(unittest.TestCase):
     def test_frontend_endpoints_read_updated_content(self):
         result = self.tools['register_artifact'].invoke({'file_path': 'tasks/demo/report.md', 'kind': 'report'})
         artifact_id = result['artifact_id']
-        with TestClient(create_app(self.data)) as client:
+        config = self.data / 'mcp.json'
+        config.write_text('{"mcpServers": {}}')
+        with (
+            patch.dict(os.environ, CORPCOM_MCP_CONFIG=str(config), CORPCOM_REDIS_URL="redis://localhost"),
+            patch("corpcom.api.Redis.from_url"),
+            TestClient(create_app(self.data)) as client,
+        ):
             url = f'/api/workspaces/{self.wid}'
             listed = client.get(url).json()['artifacts']
             self.assertEqual([a['id'] for a in listed], [artifact_id])

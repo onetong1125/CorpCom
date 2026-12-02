@@ -17,6 +17,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import GraphBubbleUp
 
 from corpcom.event_types import ToolEvent, AgentEvent
+from corpcom.mcp_ptc.catalog import ResearchCatalog
 from corpcom.workspace import RecordNotFoundError, WorkspaceStore
 from corpcom.agent.input_budget import compact_model_input_tokens
 from corpcom.agent.prompt import build_workspace_prompt
@@ -99,6 +100,7 @@ def create_workspace_agent(
     store: WorkspaceStore, model: BaseChatModel,
     workspace_id: str, thread_id: str, checkpointer: BaseCheckpointSaver,
     *, is_first_message: bool = False, user_memory_dir: Path | None = None,
+    catalog: ResearchCatalog | None = None,
 ):
   """Build the same graph for research execution and checkpoint recovery."""
   detail = store.get_workspace_detail(workspace_id)
@@ -129,7 +131,7 @@ def create_workspace_agent(
     prompt_context = {**context, "working_note": note}
     if any(indexes.values()):
       prompt_context["memory_indexes"] = indexes
-    return build_workspace_prompt(prompt_context, initialize_research=initialize_research)
+    return build_workspace_prompt(prompt_context, initialize_research=initialize_research, catalog=catalog)
 
   @wrap_model_call
   def apply_input_budget(request, handler):
@@ -137,7 +139,7 @@ def create_workspace_agent(
 
   return create_agent(
       model,
-      tools=create_workspace_tools(store.root, workspace_id, user_memory_dir=user_memory_dir),
+      tools=create_workspace_tools(store.root, workspace_id, user_memory_dir=user_memory_dir, catalog=catalog),
       system_prompt=render_prompt(working_note, memory_indexes),
       middleware=[
         ModelCallLimitMiddleware(run_limit=100, exit_behavior="error"),
@@ -154,6 +156,7 @@ def ask_workspace(
     checkpointer: BaseCheckpointSaver, *,
     on_event: Callable[[AgentEvent], None] | None = None,
     user_memory_dir: Path | None = None,
+    catalog: ResearchCatalog | None = None,
 ) -> AIMessage:
   """Save the user's question and generate the answer."""
   logger.info("本轮开始 workspace=%s thread=%s", workspace_id, thread_id)
@@ -162,7 +165,7 @@ def ask_workspace(
               workspace_id, thread_id, question[:20])
   agent = create_workspace_agent(
       store, model, workspace_id, thread_id, checkpointer, is_first_message=is_first,
-      user_memory_dir=user_memory_dir,
+      user_memory_dir=user_memory_dir, catalog=catalog,
   )
   config = {
     "configurable": {

@@ -1,0 +1,45 @@
+{
+  "mcpServers": {
+    "aktools": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["--from", "aktools==0.1.10", "aktools-mcp"],
+      "domains": ["market", "fundamentals"],
+      "description": "发现并查询 AKShare 的行情和财务数据接口。",
+      "tool_exposure_mode": "summary"
+    },
+    "yahoo_finance": {
+      "type": "stdio",
+      "command": "env",
+      "args": ["UV_CONCURRENT_DOWNLOADS=2", "uvx", "--from", "benethos-yahoo-finance-mcp==0.13.11", "benethos-yahoo-finance-mcp"],
+      "domains": ["market"],
+      "description": "通过 Yahoo Finance 查询港股和美股报价、复权日线及成交量，港股代码如 0700.HK，美股代码如 AAPL。",
+      "tool_exposure_mode": "summary"
+    },
+    "cninfo": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@youhaozhao/cninfo-mcp@3.0.0"],
+      "domains": ["disclosures"],
+      "description": "在巨潮资讯网按披露日期查公告、按报告期找定期报告，检索原文并按页核对。",
+      "tool_exposure_mode": "summary"
+    },
+    "edgartools": {
+      "type": "stdio",
+      "command": "env",
+      "args": ["UV_CONCURRENT_DOWNLOADS=2", "uvx", "--from", "edgartools[ai]==6.5.0", "edgartools-mcp"],
+      "domains": ["disclosures"],
+      "description": "在美国 SEC EDGAR 检索 10-K、10-Q、8-K 等申报文件，按章节读取报告原文。",
+      "tool_exposure_mode": "summary",
+      "required_env": ["EDGAR_IDENTITY"]
+    },
+    "tavily": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "tavily-mcp@0.2.22"],
+      "domains": [],
+      "description": "搜索公开网页并读取网页正文。",
+      "required_env": ["TAVILY_API_KEY"]
+    }
+  }
+}

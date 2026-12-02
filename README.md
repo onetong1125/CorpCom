@@ -26,10 +26,12 @@ cp .env.example .env
 **2. 启动 Redis 和后端**
 
 ```bash
-docker compose up -d redis
-docker build -f Dockerfile.sandbox -t corpcom-sandbox:local .
+docker compose up -d redis                                      # 启动Redis服务
+docker build -f Dockerfile.sandbox -t corpcom-sandbox:local .   # 构建研究沙箱镜像
 uv run uvicorn corpcom.api:create_app --factory --host 127.0.0.1 --port 8001
 ```
+
+后端默认读取项目根目录的 [mcp.json](mcp.json)，首次启动会在沙箱中发现 AKTools 和用于查询公司披露原文的 cninfo。新增或升级第三方 stdio 服务只需修改注册文件并重启后端。配置格式和缓存规则见[研究工具的渐进式披露](docs/tool-disclosure.md)。
 
 Redis 支持运行中的事件回放，沙箱镜像供 Agent 执行 Bash 和 Python。后端启动后可打开 [API 调试页面](http://127.0.0.1:8001/docs)。
 

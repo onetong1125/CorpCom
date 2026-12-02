@@ -6,7 +6,7 @@ from langchain.tools import tool
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from corpcom.sandbox import run_bash, run_python
+from corpcom.sandbox import run_bash, run_workspace_python
 from corpcom.workspace import WorkspaceStore
 
 
@@ -28,7 +28,9 @@ class SandboxResult(BaseModel):
     outputs: list[SandboxOutput]
 
 
-def create_sandbox_tools(data_dir: Path, workspace_id: str) -> list[BaseTool]:
+def create_sandbox_tools(data_dir: Path, workspace_id: str, *, mcp_directory: Path | None = None) -> list[BaseTool]:
+    workspace_dir = data_dir / "workspaces" / workspace_id
+
     @tool
     def execute_python(code: str, archive_path: str) -> dict:
       """Run Python in Docker and archive selected outputs in this workspace.
@@ -37,7 +39,7 @@ def create_sandbox_tools(data_dir: Path, workspace_id: str) -> list[BaseTool]:
         text files. Use write_file or edit_file for those operations.
 
         Submit a complete Python program that can be executed directly.
-        Each execution uses a fresh temporary working directory.
+        Each execution uses a new process and working directory in the shared workspace container.
         The system saves the submitted code as analysis.py there.
         Do not overwrite it; include it in outputs to archive the program.
 
@@ -46,8 +48,7 @@ def create_sandbox_tools(data_dir: Path, workspace_id: str) -> list[BaseTool]:
         "moutai-wuliangye/v1". Consult saved relative_path values to choose a
         new version directory for each batch. Existing directories are rejected;
         saved files are never overwritten. Do not include the tasks prefix.
-        This directory receives copies after execution; it is not mounted
-        into the sandbox and does not provide access to earlier files.
+        Read earlier artifacts under /workspace/tasks and imports under /workspace/files.
 
         Save output files and result.json in the working directory.
         Printing output is not sufficient. result.json must be at most
@@ -63,7 +64,7 @@ def create_sandbox_tools(data_dir: Path, workspace_id: str) -> list[BaseTool]:
         {"summary": {"rows": 2},
          "outputs": [{"path": "financials.json", "kind": "data"}]}
 
-        Execution is limited to 90 seconds.
+        Execution is limited to 180 seconds with the MCP catalog mounted, otherwise 90 seconds.
         On success, return the summary in result and saved file references
         in artifacts. relative_path identifies each saved copy within the
         data directory. Use execute_bash to find and read files under /workspace.
@@ -71,9 +72,10 @@ def create_sandbox_tools(data_dir: Path, workspace_id: str) -> list[BaseTool]:
       with WorkspaceStore(data_dir) as store:
         store.get_workspace(workspace_id)
 
-      execution = run_python(
+      execution = run_workspace_python(
           code,
-          runs_root=data_dir / "workspaces" / workspace_id / ".runs",
+          workspace_id=workspace_id, workspace_dir=workspace_dir,
+          mcp_directory=mcp_directory,
       )
 
       if execution["status"] != "ok":
@@ -130,7 +132,8 @@ def create_sandbox_tools(data_dir: Path, workspace_id: str) -> list[BaseTool]:
       return run_bash(
           command,
           workspace_id=workspace_id,
-          workspace_dir=data_dir / "workspaces" / workspace_id,
+          workspace_dir=workspace_dir,
+          mcp_directory=mcp_directory,
       )
 
     return [execute_python, execute_bash]

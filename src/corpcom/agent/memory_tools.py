@@ -42,11 +42,16 @@ def create_memory_tools(
     ) -> str:
         """Create a memory topic or revise its body in the selected scope.
 
-        To create a topic, supply name, description, and memory_type.
-        To revise a topic, first call read_memory with the same scope and key.
-        Pass its complete Markdown verbatim as expected_markdown and the revised
-        body without frontmatter as body. If the topic changed, read it again
-        and merge the changes before retrying.
+        Creating a topic requires all six fields in one call: scope, key, name,
+        description, memory_type, and body. Use a single .md filename for key
+        (e.g. "market-data-limits.md") and a display title for name
+        (e.g. "Market Data Limits"). Omit expected_markdown when creating.
+
+        Revising a topic requires all four fields in one call: scope, key,
+        expected_markdown, and body. First call read_memory with the same scope
+        and key. Pass its complete Markdown verbatim as expected_markdown and
+        the revised body without frontmatter as body. If the topic changed,
+        read it again and merge the changes before retrying.
         """
         with WorkspaceStore(data_dir) as store:
             if expected_markdown is not None:

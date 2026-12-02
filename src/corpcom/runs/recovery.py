@@ -6,6 +6,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
+from corpcom.mcp_ptc.catalog import ResearchCatalog
 from corpcom.workspace import WorkspaceStore
 from corpcom.agent.runtime import create_workspace_agent
 
@@ -13,11 +14,11 @@ from corpcom.agent.runtime import create_workspace_agent
 def recover_interrupted_checkpoint(
     store: WorkspaceStore, model: BaseChatModel,
     workspace_id: str, thread_id: str, checkpointer: BaseCheckpointSaver,
-    *, user_memory_dir: Path | None = None,
+    *, user_memory_dir: Path | None = None, catalog: ResearchCatalog | None = None,
 ) -> None:
     """Called only after admission returns the previous status 'interrupted'."""
     agent = create_workspace_agent(
-        store, model, workspace_id, thread_id, checkpointer, user_memory_dir=user_memory_dir,
+        store, model, workspace_id, thread_id, checkpointer, user_memory_dir=user_memory_dir, catalog=catalog,
     )
     config = {"configurable": {"thread_id": f"{workspace_id}:{thread_id}"}}
     # A process may stop before the first checkpoint. Live state also includes

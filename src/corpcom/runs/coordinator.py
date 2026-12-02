@@ -5,6 +5,7 @@ from langchain_core.language_models import BaseChatModel
 from redis import Redis
 from threading import BoundedSemaphore
 
+from corpcom.mcp_ptc.catalog import ResearchCatalog
 from corpcom.workspace import WorkspaceStore
 from corpcom.workspace_models import Message
 from corpcom.agent.runtime import ask_workspace
@@ -24,9 +25,11 @@ class RunCoordinator:
       *,
       max_concurrent_runs: int,
       user_memory_dir: Path | None = None,
+      catalog: ResearchCatalog | None = None,
   ):
     self.checkpointer = checkpointer
     self._redis = redis_client
+    self._catalog = catalog
     self._user_memory_dir = user_memory_dir
     self._slots = BoundedSemaphore(max_concurrent_runs)
 
@@ -63,11 +66,11 @@ class RunCoordinator:
         if previous.execution_status == "interrupted":
           recover_interrupted_checkpoint(
               store, model, workspace_id, thread_id, self.checkpointer,
-              user_memory_dir=self._user_memory_dir,
+              user_memory_dir=self._user_memory_dir, catalog=self._catalog,
           )
         answer = ask_workspace(
             store, model, workspace_id, thread_id, question, self.checkpointer,
-            on_event=recorder.emit, user_memory_dir=self._user_memory_dir,
+            on_event=recorder.emit, user_memory_dir=self._user_memory_dir, catalog=self._catalog,
         )
         message = store.complete_thread_execution(
             workspace_id, thread_id, answer.text, model_message_id=answer.id,

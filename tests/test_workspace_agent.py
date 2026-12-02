@@ -347,7 +347,7 @@ class WorkspaceAgentTests(unittest.TestCase):
                     "这个项目有哪些可沿用的研究约定？", self.checkpointer)
 
     # Only inspect instructions, excluding the function catalog and saved user data.
-    instructions = model.requests[0][0].content.split("可用沙箱数据函数：", 1)[0]
+    instructions = model.requests[0][0].content.split("可用研究数据领域：", 1)[0]
     for term in ("memory_indexes", "user", "workspace", "read_memory", "write_memory", "forget_memory"):
       with self.subTest(term=term):
         self.assertRegex(instructions, rf"(?<![/A-Za-z0-9_]){term}(?![/A-Za-z0-9_])")
