@@ -6,6 +6,7 @@ import inspect
 from langchain.tools import tool
 from langchain_core.tools import BaseTool, ToolException
 
+from corpcom.sandbox import search_web
 from corpcom.function_catalog import FUNCTIONS
 from corpcom.mcp_ptc.catalog import ResearchCatalog
 from corpcom.errors import ArtifactRegistrationError
@@ -138,8 +139,16 @@ def create_workspace_tools(
         }
 
 
+    @tool
+    def web_search(query: str) -> str:
+        """Search public web pages and return matching sources and URLs."""
+        return search_web(query, workspace_id=workspace_id,
+                          workspace_dir=data_dir / "workspaces" / workspace_id,
+                          mcp_directory=catalog.directory)
+
     return [
       read_thread,
+      *([web_search] if "tavily_search" in catalog.docs.get("tavily", {}) else []),
       *create_memory_tools(data_dir, workspace_id, user_memory_dir=user_memory_dir),
       update_research,
       read_function_doc,

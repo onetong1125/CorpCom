@@ -15,7 +15,7 @@ def main():
     if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
 
-    child = subprocess.Popen([sys.executable, "analysis.py"])
+    child = subprocess.Popen([sys.executable, *(sys.argv[2:] or ["analysis.py"])])
     try:
         return child.wait(timeout=int(sys.argv[1]))
     except subprocess.TimeoutExpired:

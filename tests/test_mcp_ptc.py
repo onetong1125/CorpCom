@@ -88,6 +88,38 @@ class CatalogTests(unittest.TestCase):
         for artifact in ("index/one.json", "tools/one.py", "docs/one"):
             self.assertFalse((catalog.directory / artifact).exists())
 
+    def test_required_settings_control_discovery_binding_and_published_artifacts(self):
+        tavily = json.loads(Path("mcp.json").read_text())["mcpServers"]["tavily"]
+        self.servers["tavily"] = {**tavily, "required_env": ["TAVILY_API_KEY", "SECOND_SETTING"]}
+        self.probe.return_value = [{"name": "tavily_search", "inputSchema": {"type": "object"}}]
+        with patch.dict(os.environ, TAVILY_API_KEY="fixture-key", SECOND_SETTING=" "):
+            disabled = self.restart()
+            self.assertEqual(self.probe.call_count, 2)
+            original = (disabled.directory / "tools/one.py").stat()
+            os.environ["SECOND_SETTING"] = "configured"
+            active = self.restart()
+            self.assertEqual(self.probe.call_count, 1)
+            self.assertIn("web_search", {t.name for t in create_workspace_tools(
+                self.directory, "unused", catalog=active)})
+            self.assertTrue(all("tavily" not in str(active.domain_entries(domain))
+                                for domain in active.domains()))
+            for file in active.directory.rglob("*"):
+                if file.is_file():
+                    self.assertNotIn(b"fixture-key", file.read_bytes())
+            self.assertEqual(self.restart().directory, active.directory)
+            self.probe.assert_not_called()
+            del os.environ["TAVILY_API_KEY"]
+            with self.assertLogs("corpcom.mcp_ptc.catalog", "INFO") as logged:
+                disabled = self.restart()
+            self.probe.assert_not_called()
+            self.assertIn("server=tavily 缺少配置=TAVILY_API_KEY", " ".join(logged.output))
+            self.assertNotIn("tavily", disabled.servers)
+            self.assertNotIn("web_search", {t.name for t in create_workspace_tools(
+                self.directory, "unused", catalog=disabled)})
+            for path in ("tools/tavily.py", "docs/tavily", "index/tavily.json"):
+                self.assertFalse((disabled.directory / path).exists())
+            self.assertEqual((disabled.directory / "tools/one.py").stat().st_ino, original.st_ino)
+
     def test_repair_only_the_server_with_a_missing_artifact(self):
         catalog = self.restart()
         for artifact in ("index/one.json", "tools/one.py", "docs/one/quote.md"):
@@ -150,6 +182,50 @@ Path("result.json").write_text(json.dumps({"summary": {"value": value}, "outputs
 
 @unittest.skipUnless(os.getenv("CORPCOM_DOCKER_TESTS") == "1", "requires sandbox image and Docker")
 class SandboxMCPTests(unittest.TestCase):
+    def test_credentialed_search_and_ptc_then_disable_in_same_workspace(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        with WorkspaceStore(root) as store:
+            wid = store.create_workspace("optional search").id
+        self.addCleanup(subprocess.run, ["docker", "rm", "-fv", f"corpcom-workspace-{wid}"],
+                        capture_output=True, check=True)
+        fixture = """import os
+from mcp.server.fastmcp import FastMCP
+assert os.environ['CORPCOM_TEST_SEARCH_KEY'] == 'fixture-key'
+server = FastMCP("test search")
+@server.tool()
+def tavily_search(query: str) -> str:
+    return "Found " + query
+server.run()
+"""
+        config = root / "mcp.json"
+        config.write_text(json.dumps({"mcpServers": {"tavily": {
+            "type": "stdio", "command": "python", "args": ["-c", fixture],
+            "description": "test search", "domains": [], "required_env": ["CORPCOM_TEST_SEARCH_KEY"],
+        }}}))
+        with patch.dict(os.environ, CORPCOM_TEST_SEARCH_KEY="fixture-key"):
+            catalog = load_catalog(config, root / "catalog")
+            tools = {t.name: t for t in create_workspace_tools(root, wid, catalog=catalog)}
+            query = "company's \"annual report\""
+            self.assertEqual(tools["web_search"].invoke({"query": query}), "Found " + query)
+            command = (
+                "python -c \"import os; from tools.tavily import tavily_search; "
+                "assert 'CORPCOM_TEST_SEARCH_KEY' not in os.environ; print(tavily_search(query='PTC'))\""
+            )
+            result = tools["execute_bash"].invoke({"command": command})
+            self.assertEqual(result["exit_code"], 0, result)
+            self.assertEqual(result["stdout"].strip(), "Found PTC")
+            logs = subprocess.check_output(["docker", "logs", f"corpcom-workspace-{wid}"],
+                                           stderr=subprocess.STDOUT, text=True)
+            self.assertIn("MCP tools/call 完成 server=tavily tool=tavily_search", logs)
+            self.assertNotIn("fixture-key", logs)
+            del os.environ["CORPCOM_TEST_SEARCH_KEY"]
+            catalog = load_catalog(config, root / "catalog")
+            tools = {t.name: t for t in create_workspace_tools(root, wid, catalog=catalog)}
+            self.assertNotIn("web_search", tools)
+            result = tools["execute_bash"].invoke({"command": "python -c 'import tools.tavily'"})
+            self.assertNotEqual(result["exit_code"], 0)
+            self.assertIn("ModuleNotFoundError", result["stderr"])
+
     def test_workspace_timeout_reaps_detached_children_and_preserves_other_call(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         with WorkspaceStore(root) as store:

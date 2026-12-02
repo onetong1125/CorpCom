@@ -4,6 +4,7 @@ import atexit
 import json
 import logging
 import os
+import socket
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from threading import Lock
@@ -31,8 +32,9 @@ async def connect(name, config):
     # Package installers and numeric libraries run within the sandbox's PID budget.
     started = monotonic()
     logger.info("MCP 启动服务 server=%s launch=%s", name, launch_label(config))
-    env = {"HOME": "/var/mcp-home", "UV_CONCURRENT_INSTALLS": "2",
+    env = {"HOME": os.environ.get("CORPCOM_MCP_HOME", "/var/mcp-home"), "UV_CONCURRENT_INSTALLS": "2",
            "TOKIO_WORKER_THREADS": "2", "OPENBLAS_NUM_THREADS": "1"}
+    env.update({key: os.environ[key] for key in config.get("required_env", [])})
     if config["command"] == "npx":
         env["npm_config_loglevel"] = "http"
     params = StdioServerParameters(
@@ -72,12 +74,23 @@ _connect_lock = Lock()
 def call(server, tool, arguments):
     """Keep each stdio child alive for the lifetime of this analysis script."""
     global _portal
+    if server not in _sessions:
+        catalog = Path(os.environ.get("CORPCOM_MCP_ROOT", "/opt/corpcom-mcp"))
+        servers = json.loads((catalog / "servers.json").read_text())
+        if servers[server].get("required_env") and os.getenv("CORPCOM_MCP_SOCKET"):
+            with socket.socket(socket.AF_UNIX) as peer:
+                peer.connect("\0" + os.environ["CORPCOM_MCP_SOCKET"])
+                peer.sendall(json.dumps([server, tool, arguments]).encode())
+                peer.shutdown(socket.SHUT_WR)
+                with peer.makefile("r") as stream:
+                    reply = json.load(stream)
+            if "error" in reply:
+                raise RuntimeError(reply["error"])
+            return reply["result"]
     with _connect_lock:
         if _portal is None:
             _portal = _stack.enter_context(start_blocking_portal())
         if server not in _sessions:
-            catalog = Path(os.environ.get("CORPCOM_MCP_ROOT", "/opt/corpcom-mcp"))
-            servers = json.loads((catalog / "servers.json").read_text())
             context = _portal.wrap_async_context_manager(connect(server, servers[server]))
             try:
                 _sessions[server] = _stack.enter_context(context)

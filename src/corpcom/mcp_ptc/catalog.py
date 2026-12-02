@@ -12,7 +12,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,7 +35,8 @@ class StdioServer(BaseModel):
     type: Literal["stdio"]
     command: str = Field(min_length=1)
     args: list[str] = Field(default_factory=list)
-    domains: list[Literal["market", "fundamentals", "disclosures"]] = Field(min_length=1)
+    domains: list[Literal["market", "fundamentals", "disclosures"]]
+    required_env: list[Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]] = Field(default_factory=list)
     description: str = Field(min_length=1)
     tool_exposure_mode: Literal["summary", "detailed"] = "summary"
 
@@ -138,7 +139,9 @@ def discover_server(name: str, launch: dict) -> list[dict]:
         "docker", "run", "--rm", "--name", container, "-i", "--read-only", "--tmpfs", "/tmp",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--volume", "/var/mcp-home", "--memory", "1g", "--pids-limit", "64",
-        "--user", sandbox.sandbox_user(), sandbox.IMAGE, "python", "-c", probe,
+        "--user", sandbox.sandbox_user(),
+        *[flag for var in launch.get("required_env", []) for flag in ("--env", var)],
+        sandbox.IMAGE, "python", "-c", probe,
     ]
     logger.info("MCP 启动临时发现容器 server=%s container=%s launch=%s",
                 name, container, launch_label(launch))
@@ -204,16 +207,26 @@ def load_catalog(config_path: Path, directory: Path) -> ResearchCatalog:
     with (directory / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         servers = Registration.model_validate_json(config_path.read_bytes()).mcpServers
-        for name in servers:
+        enabled = {}
+        for name, server in servers.items():
             if python_name(name) != name:
                 raise ValueError(f"Use a Python module identifier for server {name!r}")
-        return _publish(directory, servers)
+            missing = [key for key in server.required_env if not os.environ.get(key, "").strip()]
+            if missing:
+                logger.info("MCP 服务未启用 server=%s 缺少配置=%s", name, ", ".join(missing))
+            else:
+                enabled[name] = server
+        return _publish(directory, enabled)
 
 
 def _publish(root: Path, servers: dict[str, StdioServer]) -> ResearchCatalog:
     current = root / "current"
-    launches = {name: server.model_dump(include={"command", "args"})
-                for name, server in servers.items()}
+    launches = {}
+    for name, server in servers.items():
+        launch = server.model_dump(include={"command", "args"})
+        if server.required_env:
+            launch["required_env"] = server.required_env
+        launches[name] = launch
     cached = {name: _cached_docs(current, name, launch) for name, launch in launches.items()}
     launch_file = current / "servers.json"
     previous_launches = json.loads(launch_file.read_text()) if launch_file.is_file() else {}

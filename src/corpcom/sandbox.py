@@ -1,6 +1,7 @@
 """Run research programs in local Docker sandboxes."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -18,6 +19,34 @@ MCP_TIMEOUT_SECONDS = 180
 
 def sandbox_user() -> str:
     return f"{os.getuid()}:{os.getgid()}"
+
+
+@contextmanager
+def _credential_session(container: str, directory: Path | None):
+    """Only the MCP worker receives credentials. Workspace scripts get a socket name."""
+    launches = json.loads((directory / "servers.json").read_text()) if directory else {}
+    names = {name for launch in launches.values() for name in launch.get("required_env", [])}
+    if not names:
+        yield []
+        return
+    address = f"corpcom-mcp-{uuid.uuid4().hex}"
+    worker_uid = 65534 if os.getuid() != 65534 else 65533
+    command = [
+        "docker", "exec", "-i", "--user", f"{worker_uid}:{worker_uid}",
+        "--workdir", "/opt/corpcom", *[flag for name in sorted(names) for flag in ("--env", name)],
+        "--env", "CORPCOM_MCP_LOG=", container, "python", "/opt/corpcom/sandbox_python.py",
+        str(MCP_TIMEOUT_SECONDS + 5), "-P", "-m", "corpcom.mcp_ptc.worker", address,
+    ]
+    # The worker UID cannot open PID 1's log fd. The workspace UID can.
+    log_command = ["docker", "exec", "-i", container, "sh", "-c", "exec cat >/proc/1/fd/2"]
+    with (
+        subprocess.Popen(log_command, stdin=subprocess.PIPE) as log_sink,
+        subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=log_sink.stdin, text=True) as worker,
+    ):
+        if worker.stdout.readline() != "ready\n":
+            raise RuntimeError(f"Credentialed MCP worker failed to start. See docker logs {container}")
+        yield ["--env", f"CORPCOM_MCP_SOCKET={address}"]
 
 
 def run_python(
@@ -125,10 +154,28 @@ def _workspace_exec(
     workdir: str, argv: list[str], timeout: int,
 ) -> subprocess.CompletedProcess:
     container = ensure_workspace_container(workspace_id, workspace_dir, mcp_directory)
-    return subprocess.run(
-        ["docker", "exec", "--workdir", workdir, container, *argv],
-        capture_output=True, text=True, timeout=timeout + 12,
+    with _credential_session(container, mcp_directory) as flags:
+        return subprocess.run(
+            ["docker", "exec", *flags, "--workdir", workdir, container, *argv],
+            capture_output=True, text=True, timeout=timeout + 12,
+        )
+
+
+def search_web(query: str, *, workspace_id: str, workspace_dir: Path, mcp_directory: Path) -> str:
+    """Invoke the discovered Tavily wrapper without creating analysis artifacts."""
+    script = (
+        "import json, sys; from tools.tavily import tavily_search; "
+        "print(json.dumps(tavily_search(query=sys.argv[1]), ensure_ascii=False))"
     )
+    completed = _workspace_exec(
+        workspace_id, workspace_dir, mcp_directory, "/opt/corpcom",
+        ["timeout", "--signal=KILL", f"{MCP_TIMEOUT_SECONDS}s", "python", "-P", "-c", script, query],
+        MCP_TIMEOUT_SECONDS,
+    )
+    if completed.returncode:
+        raise RuntimeError(completed.stderr[-4000:] or f"Tavily exited with status {completed.returncode}")
+    result = json.loads(completed.stdout)
+    return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
 
 
 def run_bash(
@@ -204,7 +251,7 @@ def ensure_workspace_container(
         container_name = f"corpcom-workspace-{workspace_id}"
         # Bind the stable parent: catalog publication switches its current symlink.
         catalog_root = mcp_directory.parent.resolve() if mcp_directory is not None else None
-        layout = f"shared-v1:{workspace_dir.resolve()}:{catalog_root or ''}"
+        layout = f"shared-v2:{workspace_dir.resolve()}:{catalog_root or ''}"
 
         completed = subprocess.run(
             [

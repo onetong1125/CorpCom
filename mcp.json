@@ -15,6 +15,14 @@
       "domains": ["disclosures"],
       "description": "在巨潮资讯网按披露日期查公告、按报告期找定期报告，检索原文并按页核对。",
       "tool_exposure_mode": "summary"
+    },
+    "tavily": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "tavily-mcp@0.2.22"],
+      "domains": [],
+      "description": "搜索公开网页并读取网页正文。",
+      "required_env": ["TAVILY_API_KEY"]
     }
   }
 }
