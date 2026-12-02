@@ -41,6 +41,8 @@ CorpCom 在系统提示中列出可用研究领域。模型用 `browse_research_
 
 公司披露领域注册了 `cninfo`，使用 `summary` 模式。查询“上次研究以来发布的公告”时，按披露日期调用 `search_announcements`。查询指定财年的年报时，按报告期调用 `list_reports`，再把返回的原文地址交给 `read_document`，用 `query` 定位关键词、用 `pages` 读取命中页。[上游工具参数](https://github.com/youhaozhao/cninfo-mcp/blob/main/docs/tools.md)
 
+研究美国 SEC 申报文件时，在「公司披露」中选择 `edgartools`。先用 `edgar_search` 按公司和表格类型列出申报记录，再用目标文件的申报编号（accession number）调用 `edgar_read`。例如，读取苹果 2024 财年 10-K 中管理层对服务收入增长的解释，可指定 `sections=["mda"]`，对应年报 Item 7。后端启动前，在项目根目录的 `.env` 配置 `EDGAR_IDENTITY="姓名 联系邮箱"`；该标识随请求发给 SEC。缺少标识时仅跳过这个服务。[EdgarTools 接入说明](https://edgartools.readthedocs.io/en/latest/ai/mcp-setup/) · [苹果 2024 财年 10-K](https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm)
+
 ## 第三层 · 选中条目的详情
 
 | 模型选择 | 披露内容 | 如何执行 |
@@ -67,6 +69,8 @@ CorpCom 在系统提示中列出可用研究领域。模型用 `browse_research_
 | --- | --- | --- |
 | PyPI | `uvx` | `["--from", "aktools==0.1.10", "aktools-mcp"]` |
 | npm | `npx` | `["-y", "@youhaozhao/cninfo-mcp@3.0.0"]` |
+
+EdgarTools 使用 `env UV_CONCURRENT_DOWNLOADS=2 uvx --from 'edgartools[ai]==6.5.0' edgartools-mcp` 启动。单独限制这个服务的依赖下载并发，可以在现有 Workspace 容器的进程配额内完成首次安装和调用。
 
 每项还需设置 `type: "stdio"`、`domains` 和 `description`。领域标识为 `market`、`fundamentals`、`disclosures`。`tool_exposure_mode` 默认为 `summary`。沙箱镜像预装通用启动器和 MCP 客户端，启动器在容器内获取指定包及其依赖。首次部署这版镜像需按 README 构建一次。此后接入普通 Python 或 npm 服务只涉及注册文件。后端在临时容器中发现工具。Workspace 第一次执行时下载所需包，并将包缓存在该 Workspace 常驻容器的可写卷 /var/mcp-home 中。同一容器中的后续调用复用已安装的固定版本。新工作区、容器重建或版本升级时可能需要重新下载。每个服务的发现时限为 180 秒。挂载 MCP 目录的 Python 执行也有 180 秒，包括下载依赖、启动服务和执行研究脚本的时间。[沙箱镜像](../Dockerfile.sandbox) · [沙箱客户端](../src/corpcom/mcp_ptc/client.py)
 
@@ -109,6 +113,7 @@ summary = {"date": latest["date"], "close": latest["close"], "currency": history
 | --- | --- |
 | “查茅台 2024 年经营现金流净额。” | 财报指标 → `fundamentals.get_annual_financials` 的摘要 → 函数契约 → 沙箱取数。 |
 | “查腾讯控股上个月的港股日线。” | 行情 → `aktools` 服务摘要 → 服务详情 → 选用 `search_interfaces` 查接口，按需用 `describe_interface` 查数据接口参数，最后用 `get_data` 取数。这里查到的是 AKShare 数据接口；三个 MCP 工具各自的调用契约按需展开。 |
+| “苹果在 2024 财年 10-K 中怎样解释服务收入增长？给出章节和 SEC 原文链接。” | 公司披露 → `edgartools` → 用 `edgar_search` 查 AAPL 的 10-K，选申报编号 `0000320193-24-000123`，再用 `edgar_read` 读取 MD&A。核对 Item 7 的 Services 段落是否提到广告、App Store 和云服务。 |
 | “搜一下这家公司新产品的公开资料。” | 直接调用网页搜索基础工具，获取候选来源。 |
 
 ## 最低验收
