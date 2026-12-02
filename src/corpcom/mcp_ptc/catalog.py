@@ -213,7 +213,7 @@ def load_catalog(config_path: Path, directory: Path) -> ResearchCatalog:
                 raise ValueError(f"Use a Python module identifier for server {name!r}")
             missing = [key for key in server.required_env if not os.environ.get(key, "").strip()]
             if missing:
-                logger.info("MCP 服务未启用 server=%s 缺少配置=%s", name, ", ".join(missing))
+                logger.warning("MCP 服务未启用 server=%s 缺少配置=%s", name, ", ".join(missing))
             else:
                 enabled[name] = server
         return _publish(directory, enabled)
